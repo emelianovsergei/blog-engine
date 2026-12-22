@@ -26,8 +26,8 @@
 #
 # `gh pr checks` treats a neutral conclusion as passing. Findings therefore
 # cannot be read off the combined CI status: this script reads the Bugbot check
-# and the unresolved cursor[bot] threads itself, and judges the rest of CI
-# separately.
+# and the unresolved reviewer threads itself, and judges the rest of CI
+# separately. An empty CI rollup is pending, not green.
 #
 # Every rule below fails CLOSED: any read it cannot complete ends the poll and
 # retries, rather than feeding a default into the merge decision.
@@ -72,27 +72,45 @@ read_review_check() {
 }
 
 # CI on this SHA, excluding the reviewer check (and its Autofix sibling).
-# Prints: pending<TAB>failing   (counts)
+# Also reads commit statuses. Prints: pending<TAB>failing   (counts)
+# No checks and no statuses is pending: CI has not started.
 read_ci() {
-  local sha="$1" json
+  local sha="$1" json status pending failing st_pending st_failing
   if ! json=$(gh api --paginate --slurp "repos/$REPO/commits/$sha/check-runs?per_page=100" 2>/dev/null); then
     return 1
   fi
-  printf '%s' "$json" | jq -r --arg n "$CHECK_NAME" '
+  if ! status=$(gh api "repos/$REPO/commits/$sha/status" 2>/dev/null); then
+    return 1
+  fi
+  pending=$(printf '%s' "$json" | jq -r --arg n "$CHECK_NAME" '
     [.[].check_runs[]?
       | select(.name != $n and .name != "Cursor Bugbot Autofix")] as $runs
-    | if ($runs | length) == 0 then "0\t0"
-      else
-        ([ $runs[] | select(.status != "completed") ] | length) as $pending
-        | ([ $runs[] | select(.status == "completed")
-              | select((.conclusion // "") as $c
-                  | $c != "success" and $c != "skipped" and $c != "neutral") ] | length) as $failing
-        | "\($pending)\t\($failing)"
-      end
-  '
+    | [ $runs[] | select(.status != "completed") ] | length
+  ')
+  failing=$(printf '%s' "$json" | jq -r --arg n "$CHECK_NAME" '
+    [.[].check_runs[]?
+      | select(.name != $n and .name != "Cursor Bugbot Autofix")] as $runs
+    | [ $runs[] | select(.status == "completed")
+          | select((.conclusion // "") as $c
+              | $c != "success" and $c != "skipped" and $c != "neutral") ] | length
+  ')
+  st_pending=$(printf '%s' "$status" | jq -r '[.statuses[]? | select(.state == "pending")] | length')
+  st_failing=$(printf '%s' "$status" | jq -r '[.statuses[]? | select(.state != "pending" and .state != "success")] | length')
+  local runs_n statuses_n
+  runs_n=$(printf '%s' "$json" | jq -r --arg n "$CHECK_NAME" '
+    [.[].check_runs[]? | select(.name != $n and .name != "Cursor Bugbot Autofix")] | length')
+  statuses_n=$(printf '%s' "$status" | jq -r '[.statuses[]?] | length')
+  case "$pending$failing$st_pending$st_failing$runs_n$statuses_n" in
+    (*[!0-9]*) return 1 ;;
+  esac
+  if [ "$runs_n" -eq 0 ] && [ "$statuses_n" -eq 0 ]; then
+    printf '1\t0\n'
+    return 0
+  fi
+  printf '%s\t%s\n' "$((pending + st_pending))" "$((failing + st_failing))"
 }
 
-# Unresolved, current review threads authored by the reviewer bot.
+# Unresolved, current review threads from Bugbot or leftover Codex comments.
 read_findings() {
   local threads
   if ! threads=$(gh api graphql --paginate -F owner="${REPO%%/*}" -F name="${REPO##*/}" -F pr="$PR" -f query='
@@ -110,8 +128,8 @@ read_findings() {
   fi
   printf '%s' "$threads" | jq -s -r --arg bot "$BOT_LOGIN_BARE" '
         [ .[].data.repository.pullRequest.reviewThreads.nodes[]
-          | select(.comments.nodes[0].author.login == $bot
-                or .comments.nodes[0].author.login == ($bot + "[bot]"))
+          | (.comments.nodes[0].author.login // "" | sub("\\[bot\\]$"; "")) as $login
+          | select($login == $bot or $login == "chatgpt-codex-connector")
           | select(.isResolved == false and .isOutdated == false) ] | length'
 }
 

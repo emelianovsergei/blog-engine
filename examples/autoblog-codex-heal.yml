@@ -91,7 +91,14 @@ jobs:
             esac
           }
           PRS=()
-          if { [ "$EVENT" = "pull_request_review" ] || [ "$EVENT" = "check_run" ]; } && [ -n "${REVIEW_PR:-}" ]; then
+          if [ "$EVENT" = "pull_request_review" ] || [ "$EVENT" = "check_run" ]; then
+            # An unlinked check must not fall through to a scan of every
+            # eligible PR: that would rewrite posts this event did not name.
+            if [ -z "${REVIEW_PR:-}" ]; then
+              echo "prs=[]" >> "$GITHUB_OUTPUT"
+              echo "No pull request on this $EVENT event."
+              exit 0
+            fi
             eligible "$REVIEW_PR" && PRS+=("$REVIEW_PR")
           elif [ "$EVENT" = "workflow_dispatch" ] && [ -n "${DISPATCH_PR:-}" ]; then
             eligible "$DISPATCH_PR" && PRS+=("$DISPATCH_PR")
@@ -241,13 +248,26 @@ jobs:
           fi
 
           # Bugbot judged this HEAD? The Cursor Bugbot check is bound to the
-          # commit it ran on. success / neutral / failure all mean it finished.
-          CHECK=$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD}/check-runs?per_page=100" \
-            | jq -r '[.[].check_runs[]? | select(.name == "Cursor Bugbot")] | sort_by(.started_at // "") | last | "\(.status // "")\t\(.conclusion // "")"')
-          CHECK_STATUS="${CHECK%%$'\t'*}"
-          CHECK_CONCLUSION="${CHECK#*$'\t'}"
+          # commit it ran on. `success` is a clean pass. `neutral`/`failure`
+          # can also mean a cancelled run or an internal error, so those only
+          # count when the check output says the review actually completed.
+          # Old High/Medium threads can keep a clean re-review at `neutral`
+          # (`success` requires no unresolved Bugbot comments), which is why
+          # a completed-review summary is enough to resolve stale threads
+          # once this head itself has no High/Medium.
+          CHECK_JSON=$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD}/check-runs?per_page=100" \
+            | jq -c '[.[].check_runs[]? | select(.name == "Cursor Bugbot")] | sort_by(.started_at // "") | last // null')
+          CHECK_STATUS=$(jq -r '.status // empty' <<<"${CHECK_JSON:-null}")
+          CHECK_CONCLUSION=$(jq -r '.conclusion // empty' <<<"${CHECK_JSON:-null}")
+          CHECK_SUMMARY=$(jq -r '.output.summary // empty' <<<"${CHECK_JSON:-null}")
           echo "bugbot_check=${CHECK_STATUS:-missing}/${CHECK_CONCLUSION:-none}"
-          if [ "$CHECK_STATUS" = "completed" ] && { [ "$CHECK_CONCLUSION" = "success" ] || [ "$CHECK_CONCLUSION" = "neutral" ] || [ "$CHECK_CONCLUSION" = "failure" ]; }; then
+          REVIEW_DONE=0
+          if [ "$CHECK_STATUS" = "completed" ] && [ "$CHECK_CONCLUSION" = "success" ]; then
+            REVIEW_DONE=1
+          elif [ "$CHECK_STATUS" = "completed" ]; then
+            printf '%s' "$CHECK_SUMMARY" | grep -qi 'completed review' && REVIEW_DONE=1 || true
+          fi
+          if [ "$REVIEW_DONE" = "1" ]; then
             echo "action=resolve" >> "$GITHUB_OUTPUT"
           else
             # Head moved after the last review. Ask again or merge-pending
@@ -311,9 +331,14 @@ jobs:
         if: steps.decide.outputs.action == 'rerequest'
         env:
           HEAD: ${{ steps.decide.outputs.head }}
-          GH_TOKEN: ${{ secrets.AUTOBLOG_PAT || secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.AUTOBLOG_PAT }}
+          HAS_PAT: ${{ secrets.AUTOBLOG_PAT != '' }}
         run: |
           set -euo pipefail
+          if [ "${HAS_PAT}" != "true" ]; then
+            echo "::warning::AUTOBLOG_PAT is not configured; Bugbot ignores \`bugbot run\` from GITHUB_TOKEN."
+            exit 0
+          fi
           gh pr comment "$PR" --body "$(printf 'bugbot run\n\n<!-- autoblog-codex-heal-head: %s -->' "$HEAD")"
           echo "Asked Bugbot to review $HEAD — waiting for the next review event."
 

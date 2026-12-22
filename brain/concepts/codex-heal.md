@@ -63,8 +63,9 @@ attempt cap and no build gate.
   check is commit-bound, so a clean pass is machine-verifiable.
 - Do not resolve High/Medium threads on the push. Merge-pending holds on any
   unresolved Medium; resolving immediately would let it squash a head Bugbot
-  has not seen. Resolve only after Bugbot has judged the new HEAD (the check
-  on that SHA has completed).
+  has not seen. Resolve only after Bugbot has judged the new HEAD: check
+  `success`, or a completed check whose output says the review finished.
+  `neutral` alone is not enough — it also means cancelled or errored.
 - Bugbot auto-reviews on `synchronize` after a PAT push. The healer also
   comments `bugbot run` after the push. Bugbot ignores that command when a
   bot or GitHub App posts it, so the comment uses `AUTOBLOG_PAT`.

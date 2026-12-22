@@ -115,9 +115,9 @@ is `["dist", "examples"]`).
 The approval signal is the `Cursor Bugbot` check on the current head.
 `success` is a clean pass and is commit-bound, so the default invocation can
 merge. `neutral` or `failure` means findings (or a cancelled/error run);
-unresolved `cursor[bot]` threads also hold. `gh pr checks` treats `neutral` as
-passing, so the script reads the Bugbot check itself and excludes it from the
-CI rollup.
+unresolved `cursor[bot]` or leftover Codex threads also hold. `gh pr checks`
+treats `neutral` as passing, so the script reads the Bugbot check itself and
+excludes it from the CI rollup. An empty CI rollup is pending, not green.
 
 Defaults: `WATCH_MERGE_BOT_ID=206951365`, `WATCH_MERGE_BOT_LOGIN=cursor`,
 `WATCH_MERGE_CHECK_NAME="Cursor Bugbot"`. Override those env vars to point the
