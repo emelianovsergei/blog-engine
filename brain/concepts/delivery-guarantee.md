@@ -1,7 +1,7 @@
 ---
 type: "concept"
 title: "Delivery Guarantee (Consumer Workflow Set + Watchdog)"
-description: "The workflow set a consumer repo runs (nine since Codex heal), why examples/ must carry all of them, and the out-of-band watchdog that proves a post actually shipped."
+description: "The workflow set a consumer repo runs (nine since Bugbot heal), why examples/ must carry all of them, and the out-of-band watchdog that proves a post actually shipped."
 tags: ["concepts", "ci", "workflows", "reliability", "examples"]
 timestamp: "2026-09-29"
 sources: []
@@ -21,8 +21,8 @@ every repo provisioned from it.
 | `blog-finalize.yml` | On a `blog/claude-*` (or `claude/*`) push carrying `data/blog-claude-inbox/`: the consumer generator in external-plan mode, then a draft PR labelled `autoblog` + `autoblog-claude-reviewed`. |
 | `generate-blog-post.yml` | Consumers now run it by `workflow_dispatch` only; the Claude session writes the daily post. With the schedule restored it is an hourly tick. Due-check reads `AUTOBLOG_INTERVAL` (`1h`/`1d`/`7d`/`30d`, default `1d`) and `AUTOBLOG_HOUR_PT` (default 1 AM Pacific). Skips when a `blog/auto-*` PR is already open, or the last new-post PR's **createdAt** is inside the interval (not mergedAt — merge lag would skip the next 1 AM slot). Closed unmerged drafts count as that day's attempt; retry is `workflow_dispatch`. For `>=1d`, generate on the first tick **at or after** `AUTOBLOG_HOUR_PT` (exact `==` skipped Pulse 2026-09-17 when GitHub fired at 2:06 AM PT). If a late tick crosses Pacific midnight and calendar days already exceed the interval, catch up. `RUN_KEY` keys branch, report, recovery ref and PR title. Downloads posts from open autoblog PRs into `data/blog-pending/` for dedup, seeds the planner from Search Console, opens a draft PR. |
 | `autoblog-review.yml` | AI review gate; on fail runs the bounded auto-fix loop ([[concepts/autofix-loop]]). `autoblog-claude-reviewed` PRs skip it; their `claude-reviewed` job applies `autoblog-approved-pending` unless the session review failed. |
-| `autoblog-codex-heal.yml` | Unresolved Codex P0/P1 on an approved autoblog PR: bounded rewrite ([[concepts/codex-heal]]), then wait for Codex to re-review the new head before resolving old threads. |
-| `autoblog-merge-pending.yml` | Hourly tick at :20 over `autoblog-approved-pending`. Age gate is `AUTOBLOG_MERGE_DELAY` (default `1h`). Unresolved Codex P0 always skips. Unresolved Codex P1 skips when `AUTOBLOG_HOLD_ON_CODEX_P1` is true. P2 nits ship. A CANCELLED check is ignored only when a later run of the same workflow and check name passed. A newer cancellation still fails. A FAILURE still fails. |
+| `autoblog-codex-heal.yml` | Unresolved Bugbot High/Medium on an approved autoblog PR: bounded rewrite ([[concepts/codex-heal]]), then wait for Bugbot to re-review the new head before resolving old threads. Filename kept from the Codex era. |
+| `autoblog-merge-pending.yml` | Daily fallback over `autoblog-approved-pending`. Age gate is `AUTOBLOG_MERGE_DELAY` (default `1h`). Unresolved Bugbot High always skips. Unresolved Bugbot Medium skips when `AUTOBLOG_HOLD_ON_CODEX_P1` is true. Low nits ship. The `Cursor Bugbot` check is a review gate, not CI: `neutral` findings must not be treated as a passing check. A CANCELLED check is ignored only when a later run of the same workflow and check name passed. A newer cancellation still fails. A FAILURE still fails. |
 | `autoblog-rewrite.yml` | `/autoblog rewrite` — the manual escape hatch when the automated loop hands off. |
 | `autoblog-watchdog.yml` | Daily proof that a post actually shipped. `AUTOBLOG_EXPECTED_POSTS_PER_WEEK` defaults to 7: 7-day window, stale after `ceil(14/N)` days. Set it to `0` to derive the windows from `AUTOBLOG_INTERVAL`. `blog/claude-*` heads count. |
 | `autoblog-ci-heal.yml` | Reacts to red CI on `blog/auto-*`, `blog/claude-*`, `blog/refresh-*` and `blog/backfill-*` PRs so a failing check does not strand a finished post. |
@@ -39,7 +39,7 @@ head-SHA pin, the label re-read, the `autoblog-link-repair-needed` skip, or the
 remains the convention (the templates carry pulse's real `--site`/`--business`
 values as the worked example).
 
-A one-line `run:` value treats `#` as a YAML comment, so an echo that prints a PR number stays in a block scalar. The Codex-heal `Skip` step failed both sites on 2026-09-22 when `echo "PR #$PR ..."` was cut to `echo "PR`.
+A one-line `run:` value treats `#` as a YAML comment, so an echo that prints a PR number stays in a block scalar. The Bugbot-heal `Skip` step failed both sites on 2026-09-22 when `echo "PR #$PR ..."` was cut to `echo "PR`.
 
 ## Persist before you gate
 
@@ -108,24 +108,20 @@ never fired." That omission would be an instance of
 
 ## Babysitting a PR to merge
 
-`scripts/watch-merge.sh` is the dev-side counterpart: poll a PR until Codex has
-reviewed and CI is green, then merge. It is not published (`files` is
-`["dist", "examples"]`).
+`scripts/watch-merge.sh` is the dev-side counterpart: poll a PR until Cursor
+Bugbot has reviewed and CI is green, then merge. It is not published (`files`
+is `["dist", "examples"]`).
 
-**It does not auto-merge a clean first pass by default.** A clean Codex pass
-emits no review object — only a 👍 — and a reaction carries no SHA, so nothing
-observable ties that verdict to the head it judged. `WATCH_MERGE_TRUST_REACTION`
-therefore defaults to off: the script confirms the PR is clean and green and
-then **exits 8** — "ready, but not machine-verifiable" — rather than merging.
+The approval signal is the `Cursor Bugbot` check on the current head.
+`success` is a clean pass and is commit-bound, so the default invocation can
+merge. `neutral` or `failure` means findings (or a cancelled/error run);
+unresolved `cursor[bot]` or leftover Codex threads also hold. `gh pr checks`
+treats `neutral` as passing, so the script reads the Bugbot check itself and
+excludes it from the CI rollup. An empty CI rollup is pending, not green.
 
-Merging on the default path needs a review object whose `commit_id` equals the
-current head, and Codex emits a review object only when it has something to say
-about *that* head. Fixing findings moves the head, and the clean pass on the new
-head is a bare 👍 again — so "findings, then a clean re-review" does **not**
-satisfy it. In practice a PR that ends clean exits 8, and
-`WATCH_MERGE_TRUST_REACTION=1` — which rests on timing rather than proof — is
-what completes the merge. An operator expecting the bare invocation to finish
-the job will find it deliberately refusing.
+Defaults: `WATCH_MERGE_BOT_ID=206951365`, `WATCH_MERGE_BOT_LOGIN=cursor`,
+`WATCH_MERGE_CHECK_NAME="Cursor Bugbot"`. Override those env vars to point the
+watcher at another reviewer.
 
-Its approval binding, the proxies it rejects and its fail-closed behaviour are
-documented in [[concepts/unreachable-success-path]].
+Its fail-closed behaviour is documented in
+[[concepts/unreachable-success-path]].

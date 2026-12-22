@@ -1,30 +1,33 @@
 # Drop-in template for consumer repos (promaxhvac.com, hvacpulse.com).
 # Place at: .github/workflows/autoblog-codex-heal.yml
+# (filename kept so existing consumer copies keep working)
 # Also copy examples/scripts/codex-comments-to-review.sh to
 # .github/scripts/codex-comments-to-review.sh
 #
-# AI review auto-fix only runs when the review gate fails. Codex P0/P1
+# AI review auto-fix only runs when the review gate fails. Bugbot High/Medium
 # comments arrive after a PASS, and autoblog-merge-pending then holds the
 # PR forever while generate's in-flight lock drops the next slot. This
-# workflow rewrites against those findings, waits for Codex to re-review
+# workflow rewrites against those findings, waits for Bugbot to re-review
 # the new head, then resolves the old threads so merge-pending can ship.
 #
-# P2 nits are ignored. P0 always heals; P1 heals whenever merge-pending
+# Low nits are ignored. High always heals; Medium heals whenever merge-pending
 # would hold it. Cap is AUTOBLOG_MAX_CODEXFIX (default 2), counted by
-# [autoblog-codexfix] marker commits. Do not ask Codex to "address that
-# feedback" — that path also rewrites P2s and has no build gate.
+# [autoblog-codexfix] marker commits. Do not ask Bugbot to rewrite from a
+# comment — that path has no attempt cap and no build gate.
 #
 # Adjust --site / --business / --service-areas / rubric flags to match
 # autoblog-review.yml in this repo. The worked example is Pulse.
 
-name: Autoblog Codex Heal
+name: Autoblog Bugbot Heal
 
 on:
   pull_request_review:
     types: [submitted]
+  check_run:
+    types: [completed]
   # Daily, not hourly: Claude-written posts (the daily path) are revised by
   # the Claude routine (AUTOBLOG_CLAUDE.md step 0b) and skipped here. This
-  # retry catches a Grok fallback post whose Codex review arrived before it
+  # retry catches a Grok fallback post whose Bugbot review arrived before it
   # was labelled approved-pending, so the review event alone missed it.
   schedule:
     - cron: '41 14 * * *'   # ~7:40 AM PT, before merge-pending's daily fallback (16:17 UTC)
@@ -40,17 +43,19 @@ permissions:
   contents: read
   pull-requests: write
   issues: write
+  checks: read
 
 concurrency:
-  group: autoblog-codex-heal-${{ github.event.pull_request.number || github.event.inputs.pr || 'scan' }}
+  group: autoblog-codex-heal-${{ github.event.pull_request.number || github.event.check_run.pull_requests[0].number || github.event.inputs.pr || 'scan' }}
   cancel-in-progress: false
 
 jobs:
   list:
     name: List eligible PRs
     if: >
-      github.event_name != 'pull_request_review' ||
-      github.event.review.user.login == 'chatgpt-codex-connector[bot]'
+      (github.event_name != 'pull_request_review' && github.event_name != 'check_run') ||
+      (github.event_name == 'pull_request_review' && github.event.review.user.login == 'cursor[bot]') ||
+      (github.event_name == 'check_run' && github.event.check_run.name == 'Cursor Bugbot')
     runs-on: ubuntu-latest
     outputs:
       prs: ${{ steps.list.outputs.prs }}
@@ -61,7 +66,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
-          REVIEW_PR: ${{ github.event.pull_request.number }}
+          REVIEW_PR: ${{ github.event.pull_request.number || github.event.check_run.pull_requests[0].number }}
           DISPATCH_PR: ${{ github.event.inputs.pr }}
         run: |
           set -euo pipefail
@@ -78,7 +83,7 @@ jobs:
             echo "$labels" | grep -q 'autoblog-codex-p1' && return 1
             echo "$labels" | grep -q 'autoblog-backfill' && return 1
             # Claude-written posts get no Grok rewrite (AUTOBLOG_CLAUDE.md):
-            # an unresolved Codex P0/P1 on one holds for a human instead.
+            # an unresolved Bugbot High/Medium on one holds for a human instead.
             echo "$labels" | grep -q 'autoblog-claude-reviewed' && return 1
             case "$head" in
               blog/auto-*|blog/refresh-*|autoblog/*) return 0 ;;
@@ -86,7 +91,14 @@ jobs:
             esac
           }
           PRS=()
-          if [ "$EVENT" = "pull_request_review" ] && [ -n "${REVIEW_PR:-}" ]; then
+          if [ "$EVENT" = "pull_request_review" ] || [ "$EVENT" = "check_run" ]; then
+            # An unlinked check must not fall through to a scan of every
+            # eligible PR: that would rewrite posts this event did not name.
+            if [ -z "${REVIEW_PR:-}" ]; then
+              echo "prs=[]" >> "$GITHUB_OUTPUT"
+              echo "No pull request on this $EVENT event."
+              exit 0
+            fi
             eligible "$REVIEW_PR" && PRS+=("$REVIEW_PR")
           elif [ "$EVENT" = "workflow_dispatch" ] && [ -n "${DISPATCH_PR:-}" ]; then
             eligible "$DISPATCH_PR" && PRS+=("$DISPATCH_PR")
@@ -164,7 +176,7 @@ jobs:
                 }
               }
             }' -f owner="$OWNER" -f name="$REPO" -F num="$PR"); then
-            echo "::warning::Could not read Codex threads for #$PR — leaving for next run."
+            echo "::warning::Could not read Bugbot threads for #$PR — leaving for next run."
             echo "action=wait" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -179,11 +191,12 @@ jobs:
               | select(.isResolved == false)
               | . as $t
               | .comments.nodes[0]?
-              | select((.author.login // "" | sub("\\[bot\\]$"; "")) == "chatgpt-codex-connector")
-              | select(.body | test("badge/P0-|P0 Badge|badge/P1-|P1 Badge"; "i"))
+              | select((.author.login // "" | sub("\\[bot\\]$"; "")) == "cursor"
+                    or (.author.login // "" | sub("\\[bot\\]$"; "")) == "chatgpt-codex-connector")
+              | select(.body | test("High Severity|Medium Severity|badge/P0-|P0 Badge|badge/P1-|P1 Badge"; "i"))
               | select(
                   ($t.isOutdated != true)
-                  or (.body | test("badge/P0-|P0 Badge"; "i"))
+                  or (.body | test("High Severity|badge/P0-|P0 Badge"; "i"))
                 )
               | {
                   threadId: $t.id,
@@ -234,33 +247,40 @@ jobs:
             exit 0
           fi
 
-          # Codex judged this HEAD? A review object carries commit_id.
-          # A clean pass may only 👍 the `@codex review` comment this
-          # workflow posted with the SHA in the body — issue-level +1
-          # reactions have no SHA and must not resolve threads.
-          REVIEWS=$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/pulls/${PR}/reviews")
-          CODEX_ON_HEAD=$(jq -r --arg h "$HEAD" '
-            [.[][]? | select((.user.login // "" | sub("\\[bot\\]$"; "")) == "chatgpt-codex-connector")
-                   | select(.commit_id == $h)] | length' <<<"$REVIEWS")
-          PLUS1_ON_HEAD=0
-          COMMENT_IDS=$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" \
-            | jq -r --arg h "$HEAD" '
-              [.[][]? | select(.body | contains("autoblog-codex-heal-head: " + $h)) | .id] | .[]')
-          for cid in $COMMENT_IDS; do
-            n=$(gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${cid}/reactions" \
-              | jq '[.[] | select(.content=="+1")
-                         | select((.user.login // "" | sub("\\[bot\\]$"; "")) == "chatgpt-codex-connector")] | length')
-            PLUS1_ON_HEAD=$((PLUS1_ON_HEAD + n))
-          done
-          echo "codex_on_head=$CODEX_ON_HEAD plus1_on_head_comment=$PLUS1_ON_HEAD"
-          if [ "${CODEX_ON_HEAD:-0}" -gt 0 ] || [ "${PLUS1_ON_HEAD:-0}" -gt 0 ]; then
+          # Bugbot judged this HEAD? The Cursor Bugbot check is bound to the
+          # commit it ran on. `success` is a clean pass. `neutral`/`failure`
+          # can also mean a cancelled run or an internal error, so those only
+          # count when the check output says the review actually completed.
+          # Old High/Medium threads can keep a clean re-review at `neutral`
+          # (`success` requires no unresolved Bugbot comments), which is why
+          # a completed-review summary is enough to resolve stale threads
+          # once this head itself has no High/Medium.
+          CHECK_JSON=$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD}/check-runs?per_page=100" \
+            | jq -c '[.[].check_runs[]? | select(.name == "Cursor Bugbot")] | sort_by(.started_at // "") | last // null')
+          CHECK_STATUS=$(jq -r '.status // empty' <<<"${CHECK_JSON:-null}")
+          CHECK_CONCLUSION=$(jq -r '.conclusion // empty' <<<"${CHECK_JSON:-null}")
+          CHECK_SUMMARY=$(jq -r '.output.summary // empty' <<<"${CHECK_JSON:-null}")
+          echo "bugbot_check=${CHECK_STATUS:-missing}/${CHECK_CONCLUSION:-none}"
+          REVIEW_DONE=0
+          if [ "$CHECK_STATUS" = "completed" ] && [ "$CHECK_CONCLUSION" = "success" ]; then
+            REVIEW_DONE=1
+          elif [ "$CHECK_STATUS" = "completed" ]; then
+            printf '%s' "$CHECK_SUMMARY" | grep -qi 'completed review' && REVIEW_DONE=1 || true
+          fi
+          if [ "$REVIEW_DONE" = "1" ]; then
             echo "action=resolve" >> "$GITHUB_OUTPUT"
-          elif [ -z "${COMMENT_IDS//[$'\n\t ']}" ]; then
-            # Head moved (AI auto-fix, human push) after the last @codex
-            # review request. Ask again or merge-pending waits forever.
-            echo "action=rerequest" >> "$GITHUB_OUTPUT"
           else
-            echo "action=wait" >> "$GITHUB_OUTPUT"
+            # Head moved after the last review. Ask again or merge-pending
+            # waits forever. Bugbot ignores `bugbot run` from a bot/App, so
+            # this comment is posted with AUTOBLOG_PAT (a user token).
+            COMMENT_IDS=$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" \
+              | jq -r --arg h "$HEAD" '
+                [.[][]? | select(.body | contains("autoblog-codex-heal-head: " + $h)) | .id] | .[]')
+            if [ -z "${COMMENT_IDS//[$'\n\t ']}" ]; then
+              echo "action=rerequest" >> "$GITHUB_OUTPUT"
+            else
+              echo "action=wait" >> "$GITHUB_OUTPUT"
+            fi
           fi
 
       - name: No PAT
@@ -268,7 +288,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh pr comment "$PR" --body "Codex P0/P1 is holding merge, but \`AUTOBLOG_PAT\` is not configured so an automated rewrite could not retrigger review. Fix the post or add the secret."
+          gh pr comment "$PR" --body "Bugbot High/Medium is holding merge, but \`AUTOBLOG_PAT\` is not configured so an automated rewrite could not retrigger review. Fix the post or add the secret."
 
       - name: Cap reached
         if: steps.decide.outputs.action == 'cap'
@@ -277,9 +297,9 @@ jobs:
           ATTEMPTS: ${{ steps.decide.outputs.attempts }}
         run: |
           set -euo pipefail
-          gh label create autoblog-codex-p1 --color E4A838 --description "Codex P0/P1 hold; auto-heal gave up" >/dev/null 2>&1 || true
+          gh label create autoblog-codex-p1 --color E4A838 --description "Bugbot High/Medium hold; auto-heal gave up" >/dev/null 2>&1 || true
           gh pr edit "$PR" --add-label autoblog-codex-p1 || true
-          gh pr comment "$PR" --body "$(printf '## Autoblog Codex heal — gave up\n\nAuto-heal already made %s of %s runs (no-diff, failed build, and successful `[autoblog-codexfix]` commits all count) and Codex still has unresolved P0/P1 on this head. Human needed: edit the post, comment `/autoblog rewrite`, or resolve the thread if the finding is wrong.\n' "$ATTEMPTS" "$MAX_ATTEMPTS")"
+          gh pr comment "$PR" --body "$(printf '## Autoblog Bugbot heal — gave up\n\nAuto-heal already made %s of %s runs (no-diff, failed build, and successful `[autoblog-codexfix]` commits all count) and Bugbot still has unresolved High/Medium on this head. Human needed: edit the post, comment `/autoblog rewrite`, or resolve the thread if the finding is wrong.\n' "$ATTEMPTS" "$MAX_ATTEMPTS")"
 
       - name: Resolve stale P0/P1 threads
         if: steps.decide.outputs.action == 'resolve'
@@ -297,7 +317,7 @@ jobs:
               echo "resolved $tid"
             fi
           done
-          gh pr comment "$PR" --body "Codex re-reviewed \`${HEAD:0:10}\` with no new P0/P1. Resolved the previous P0/P1 threads so merge-pending can ship. P2 nits left open."
+          gh pr comment "$PR" --body "Bugbot re-reviewed \`${HEAD:0:10}\` with no new High/Medium. Resolved the previous High/Medium threads so merge-pending can ship. Low nits left open."
 
       # A one-line run: value treats # as a YAML comment and truncates this echo.
       - name: Skip
@@ -307,14 +327,20 @@ jobs:
         run: |
           echo "PR #${PR} action=${ACTION} — nothing to push."
 
-      - name: Re-request Codex on the current head
+      - name: Re-request Bugbot on the current head
         if: steps.decide.outputs.action == 'rerequest'
         env:
           HEAD: ${{ steps.decide.outputs.head }}
+          GH_TOKEN: ${{ secrets.AUTOBLOG_PAT }}
+          HAS_PAT: ${{ secrets.AUTOBLOG_PAT != '' }}
         run: |
           set -euo pipefail
-          gh pr comment "$PR" --body "$(printf '@codex review\n\n<!-- autoblog-codex-heal-head: %s -->' "$HEAD")"
-          echo "Asked Codex to review $HEAD — waiting for the next review event."
+          if [ "${HAS_PAT}" != "true" ]; then
+            echo "::warning::AUTOBLOG_PAT is not configured; Bugbot ignores \`bugbot run\` from GITHUB_TOKEN."
+            exit 0
+          fi
+          gh pr comment "$PR" --body "$(printf 'bugbot run\n\n<!-- autoblog-codex-heal-head: %s -->' "$HEAD")"
+          echo "Asked Bugbot to review $HEAD — waiting for the next review event."
 
       - name: Record heal run toward cap
         if: steps.decide.outputs.action == 'fix'
@@ -324,7 +350,7 @@ jobs:
         run: |
           set -euo pipefail
           N=$((ATTEMPTS + 1))
-          gh pr comment "$PR" --body "$(printf '<!-- autoblog-codex-heal-run -->\nCodex heal run %s of %s on `%s`.' "$N" "$MAX_ATTEMPTS" "${HEAD:0:10}")"
+          gh pr comment "$PR" --body "$(printf '<!-- autoblog-codex-heal-run -->\nBugbot heal run %s of %s on `%s`.' "$N" "$MAX_ATTEMPTS" "${HEAD:0:10}")"
 
       - name: Checkout PR branch
         if: steps.decide.outputs.action == 'fix'
@@ -344,7 +370,7 @@ jobs:
         if: steps.decide.outputs.action == 'fix'
         run: npm ci
 
-      - name: Identify post and map Codex findings
+      - name: Identify post and map Bugbot findings
         if: steps.decide.outputs.action == 'fix'
         id: map
         env:
@@ -362,7 +388,7 @@ jobs:
           gh api "repos/${GITHUB_REPOSITORY}/contents/.github/scripts/codex-comments-to-review.sh?ref=${DEFAULT_BRANCH}" \
             --jq .content | base64 -d > /tmp/codex-comments-to-review.sh
           echo "$HEAD_FINDINGS" | bash /tmp/codex-comments-to-review.sh > review-result.json
-          echo "Mapped $(jq '.issues | length' review-result.json) Codex P0/P1 issue(s) for $FILE"
+          echo "Mapped $(jq '.issues | length' review-result.json) Bugbot High/Medium issue(s) for $FILE"
 
       - name: Rewrite post
         if: steps.decide.outputs.action == 'fix'
@@ -412,7 +438,7 @@ jobs:
             exit 0
           fi
           N=$((ATTEMPTS + 1))
-          git commit -m "autoblog: address Codex P0/P1 attempt ${N} [autoblog-codexfix]"
+          git commit -m "autoblog: address Bugbot High/Medium attempt ${N} [autoblog-codexfix]"
           echo "changed=true" >> "$GITHUB_OUTPUT"
           echo "attempt_n=$N" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -430,7 +456,7 @@ jobs:
           echo "$HEAD_FINDINGS" | jq -r '.[].databaseId' | while read -r cid; do
             [ -n "$cid" ] || continue
             gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR}/comments/${cid}/replies" \
-              -f body="$(printf 'Addressed in %s (Codex heal attempt %s of %s).\n\n%s' "$SHA" "$N" "$MAX_ATTEMPTS" "$NOTES")"
+              -f body="$(printf 'Addressed in %s (Bugbot heal attempt %s of %s).\n\n%s' "$SHA" "$N" "$MAX_ATTEMPTS" "$NOTES")"
           done
 
       - name: Sticky change notes
@@ -441,7 +467,7 @@ jobs:
           path: change-notes.md
           header: autoblog-codexfix
 
-      - name: Push and request Codex re-review
+      - name: Push and request Bugbot re-review
         if: steps.decide.outputs.action == 'fix' && steps.commit.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.AUTOBLOG_PAT }}
@@ -451,9 +477,11 @@ jobs:
           REF=$(gh pr view "$PR" --json headRefName --jq .headRefName)
           git push origin "HEAD:$REF"
           SHA=$(git rev-parse HEAD)
-          # Codex does not re-review on synchronize. SHA is in the body so a
-          # later 👍 on this comment is bound to this head, not the PR issue.
-          gh pr comment "$PR" --body "$(printf '@codex review\n\n<!-- autoblog-codex-heal-head: %s -->' "$SHA")"
+          # Bugbot auto-reviews on synchronize after a PAT push. The extra
+          # `bugbot run` covers a repo set to manual trigger. SHA is in the
+          # body so a later scan can see this head was requested. Bugbot
+          # ignores the command when a bot/App posts it, so this uses the PAT.
+          gh pr comment "$PR" --body "$(printf 'bugbot run\n\n<!-- autoblog-codex-heal-head: %s -->' "$SHA")"
 
       - name: Rewrite produced no diff
         if: steps.decide.outputs.action == 'fix' && steps.commit.outputs.changed == 'false'
@@ -461,6 +489,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          gh label create autoblog-codex-p1 --color E4A838 --description "Codex P0/P1 hold; auto-heal gave up" >/dev/null 2>&1 || true
+          gh label create autoblog-codex-p1 --color E4A838 --description "Bugbot High/Medium hold; auto-heal gave up" >/dev/null 2>&1 || true
           gh pr edit "$PR" --add-label autoblog-codex-p1 || true
-          gh pr comment "$PR" --body "Codex heal rewrite returned the same post (no diff). Labelled \`autoblog-codex-p1\` so the hourly scan stops. Human needed: edit the post, or resolve the thread if the finding is wrong."
+          gh pr comment "$PR" --body "Bugbot heal rewrite returned the same post (no diff). Labelled \`autoblog-codex-p1\` so the hourly scan stops. Human needed: edit the post, or resolve the thread if the finding is wrong."

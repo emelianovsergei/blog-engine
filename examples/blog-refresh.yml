@@ -351,10 +351,15 @@ jobs:
             # A GITHUB_TOKEN push raises no pull_request event; re-raise one
             # so CI and review see the new head.
             gh pr close "$EXISTING_PR" && gh pr reopen "$EXISTING_PR"
-            # Codex reviewed the previous head. The SHA marker binds its 👍 to
-            # this one (autoblog-merge-pending, `publish`), as blog-finalize does.
-            gh pr comment "$EXISTING_PR" --body "$(printf '@codex review\n\n<!-- autoblog-codex-heal-head: %s -->' "$(git rev-parse HEAD)")" \
-              || echo "::warning::Could not ask Codex to review the new head of #$EXISTING_PR."
+            # Bugbot reviewed the previous head. Ask again for this one
+            # (autoblog-merge-pending, `publish`), as blog-finalize does.
+            # Bugbot ignores `bugbot run` from a bot/App, so this uses the PAT.
+            if [ "${HAS_PAT}" = "true" ]; then
+              gh pr comment "$EXISTING_PR" --body "$(printf 'bugbot run\n\n<!-- autoblog-codex-heal-head: %s -->' "$(git rev-parse HEAD)")" \
+                || echo "::warning::Could not ask Bugbot to review the new head of #$EXISTING_PR."
+            else
+              echo "::warning::AUTOBLOG_PAT is not configured; skipping \`bugbot run\` (Bugbot ignores it from GITHUB_TOKEN)."
+            fi
           else
             gh pr create --draft --base main --head "$BRANCH" "${LABELS[@]}" --title "$PR_TITLE" --body-file "$BODY_FILE"
           fi

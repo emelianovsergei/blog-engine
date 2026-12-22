@@ -3,10 +3,17 @@ type: "log"
 title: "Developer Wiki Change Log"
 description: "Track of major modifications and releases."
 tags: ["log", "changelog"]
-timestamp: "2026-10-05"
+timestamp: "2026-12-22"
 sources: []
 ---
 # Developer Wiki Change Log
+
+## [2026-12-22] Switch GitHub PR review from Codex to Cursor Bugbot
+
+- `scripts/watch-merge.sh` now defaults to `cursor[bot]` / check run `Cursor Bugbot` (`success` clean, `neutral`/`failure` findings). Override with `WATCH_MERGE_BOT_ID`, `WATCH_MERGE_BOT_LOGIN`, `WATCH_MERGE_CHECK_NAME`.
+- Autoblog merge, heal, watchdog, finalize, and the Claude publish gate read Bugbot High/Medium findings and the commit-bound check. Legacy Codex badges still parse. Filenames `autoblog-codex-heal.yml`, `codex-comments-to-review.sh`, and `[[concepts/codex-heal]]` stay so consumer copies and wiki links keep working.
+- Manual re-review is `bugbot run` (posted with `AUTOBLOG_PAT`; Bugbot ignores the command from a bot/App).
+
 
 ## [2026-10-05] No emergency, safety or health topics
 - Pulse's 2026-10-05 post ("24-hour AC repair" in a heat wave) was closed after two revisions. Each fix to its safety advice (evacuating before the breaker, 911 for heat illness, a fan cutoff by temperature, then by heat index) drew a new Codex P1.

@@ -18,8 +18,8 @@ YOU (scheduled Claude session, ~1:37 AM PT)   → branch blog/claude-<date>: dat
 blog-finalize.yml (on your push)              → image, link audit, frontmatter, report → draft PR
                                                 labels: autoblog, autoblog-claude-reviewed
 autoblog-review.yml                           → skips Grok, applies autoblog-approved-pending
-YOU again (step 10: `publish`)                → waits for CI + Codex, dispatches merge-pending
-autoblog-merge-pending.yml                    → green CI + Codex reviewed the head (else 1h) → squash-merge
+YOU again (step 10: `publish`)                → waits for CI + Bugbot, dispatches merge-pending
+autoblog-merge-pending.yml                    → green CI + Bugbot reviewed the head (else 1h) → squash-merge
 YOU again (~6:45 AM PT: morning sweep)        → revises and publishes whatever is still open
 autoblog-watchdog.yml                         → alerts if fewer than 7 posts merged in 7 days
 ```
@@ -69,7 +69,7 @@ git fetch origin main autoblog-brief
 
 ## 0b. Fix posts held on their PRs (before today's post)
 
-A finished post can sit on its PR and never merge: a Codex P0/P1 comment, a
+A finished post can sit on its PR and never merge: a Bugbot High/Medium comment, a
 failed session review (`autoblog-review-failed`), or a dead link finalize
 could not unlink (`autoblog-link-repair-needed`). Nothing else fixes those,
 so do it first.
@@ -85,9 +85,9 @@ git checkout -q -f --detach origin/main        # check/handoff pin the generator
 npm run autoblog:claude -- revise --pr <N>     # rebuilds .autoblog/ from the PR; prints .autoblog/findings.md
 ```
 
-Fix every P0/P1, blocker and major finding in `.autoblog/plan.json` (the
+Fix every High/Medium, blocker and major finding in `.autoblog/plan.json` (the
 frontmatter: FAQs, HowTo steps, summary, citations) and/or `.autoblog/body.md`;
-fix a P2 when it is cheap and plainly right. Change nothing else: same topic,
+fix a Low finding when it is cheap and plainly right. Change nothing else: same topic,
 same slug, same date. A finding about safety advice (evacuating, 911, heat
 illness, gas or carbon monoxide, a temperature cutoff) is fixed by cutting that
 advice down to one sentence that sends the reader to a professional, never by
@@ -103,13 +103,13 @@ BR=$(node -p 'require("./.autoblog/revise.json").branch')
 git add data/blog-claude-inbox
 git commit -qm "autoblog: revise $BR for held findings"
 git push origin "HEAD:refs/heads/autoblog-revise/${BR#blog/}-$(git rev-parse HEAD | cut -c1-8)"   # finalize rebuilds the post and updates the same PR
-npm run autoblog:claude -- revise --resolve     # waits for finalize to replace the PR head, then resolves the Codex threads
+npm run autoblog:claude -- revise --resolve     # waits for finalize to replace the PR head, then resolves the Bugbot threads
 git checkout -q -f --detach origin/main && rm -rf .autoblog data/blog-claude-inbox
 ```
 
 `revise --resolve` waits up to 45 minutes (finalize may queue behind another
 run, then take up to 30) for finalize to put its finalized commit on the PR,
-and only then replies to and resolves the Codex threads:
+and only then replies to and resolves the Bugbot threads:
 until then the old head is still approved, and a resolved thread would let
 merge-pending publish the unfixed post. Exit 3 means finalize did not land in
 time: the threads stay open (the post stays held); name it in the report.
@@ -119,13 +119,13 @@ The transport branch is named after the handoff commit, so a branch a failed
 attempt left behind never blocks the push.
 
 Never push a revision onto the PR's own branch: the PR head must only move to
-a finalized commit (Codex reviews whatever the head is). If the push is refused
+a finalized commit (Bugbot reviews whatever the head is). If the push is refused
 because this session may only push its own branch, push the same commit to
 that `claude/...` branch instead; `revisionOf` still points finalize at the PR.
 Then run `revise --resolve --source <that branch>`: it only accepts a head that
 finalize built from the commit you pushed (your `HEAD`; pass `--handoff <sha>`
 if you moved off it), so a late finalize of an earlier attempt never counts. It resolves only the blocking
-(P0/P1) Codex threads; a P2 you left alone stays open.
+(High/Medium) Bugbot threads; a Low you left alone stays open.
 
 `revise --list` skips a PR a human paused (`autoblog-hold`) or approved
 (`autoblog-human-approved`): name those in your report. A post already revised
@@ -135,7 +135,7 @@ waits on a human. Name each closed post and its blocking finding in your
 report. A revision whose review still fails is handed off anyway, like a new
 post.
 
-A current Codex P1 holds a post only while `AUTOBLOG_HOLD_ON_CODEX_P1` is not
+A current Bugbot Medium holds a post only while `AUTOBLOG_HOLD_ON_CODEX_P1` is not
 `false`, the same default as merge-pending. The session cannot read repository
 variables, so a site that sets that variable to `false` sets it in the
 routine's environment too; otherwise `revise --list` would rewrite posts that
@@ -214,7 +214,7 @@ Write `.autoblog/candidates.json`, an array of:
   there. `rank` drops a candidate whose topic or `hintQuery` names one, and
   `check` rejects a plan whose title or keywords do. On 2026-10-05 a
   heat-wave post was closed after two revisions because each fix to its
-  safety advice drew a new Codex P1.
+  safety advice drew a new Bugbot Medium finding.
 - `similarity` is your honest judgment (0-1) against the closest post on
   **either** site, published or pending: ≥ 0.86 same topic (rejected), 0.6-0.86
   adjacent (penalized), < 0.6 distinct. A different angle on the same question
@@ -278,7 +278,7 @@ The prompt asks for a concrete, lived-in scenario. Never present an invented
 job as one the company did: no dated call, named neighborhood customer or
 meter reading told as fact ("last October we found..."), unless it comes from
 `content/our-work/`. Frame it as the pattern it is ("a typical first-cold-morning
-call: the house is a 1970s ranch, the trap is full of algae..."). Codex holds
+call: the house is a 1970s ranch, the trap is full of algae..."). The previous PR reviewer held
 a post that states a made-up job as fact (P1, 2026-09-26).
 
 ## 7. Check and build
@@ -332,7 +332,7 @@ round 3, hand off whatever the result.
 The reviewer prompt ends with a **site editorial policy**: a job, customer or
 call told as something the company did ("a Citrus Heights homeowner called us
 last week") is a blocker unless it matches a documented job in
-`content/our-work/`. Codex held three posts in a row for exactly this. Fix it
+`content/our-work/`. The previous PR reviewer held three posts in a row for exactly this. Fix it
 by reframing the story as the typical case it is ("a typical first-cold-morning
 call: ..."), never by adding more invented detail.
 
@@ -341,7 +341,7 @@ The policy also makes safety and emergency guidance a blocker: evacuation or
 heat-illness or other medical advice, and any hazard warning longer than one
 plain sentence. Fix it by cutting the passage to one sentence that sends the
 reader to the right professional, or removing it. Never fix it by adding more
-safety detail: that is how one Codex finding turns into the next.
+safety detail: that is how one reviewer finding turns into the next.
 
 ## 9. Hand off and push
 
@@ -376,7 +376,7 @@ npm run autoblog:claude -- publish      # waits up to 45 min (up to 90 when only
 ```
 
 It waits for today's PR to exist and for every open Claude post to clear its
-gates (finalized, Claude review approved the head, CI green, Codex reviewed the
+gates (finalized, Claude review approved the head, CI green, Bugbot reviewed the
 head, or the 1-hour merge delay has passed), then dispatches
 `autoblog-merge-pending.yml`, which merges with the same gates, and waits for
 the merge. It prints `TODAY: open|merged|closed|none` (`closed`: today's post was closed after its last revision; do not write another) and `PUBLISHED: #N ...` per
@@ -385,13 +385,12 @@ merged post.
 | Exit | Meaning | Do |
 | --- | --- | --- |
 | 0 | Published (or nothing left to do) | Report. |
-| 4 | `HELD:` lists posts Codex (or a label) now holds | Revise each one exactly as in step 0b, then run `publish` again. The 2-revision cap still applies: `revise --list` closes a post held after two revisions. |
+| 4 | `HELD:` lists posts Bugbot (or a label) now holds | Revise each one exactly as in step 0b, then run `publish` again. The 2-revision cap still applies: `revise --list` closes a post held after two revisions. |
 | 5 | `BROKEN:` lists posts whose CI failed | Read the failing job's log (`GET /repos/{owner}/{repo}/actions/jobs/{id}/logs`). If the post causes it, `revise --pr N --force`, fix, and continue as in step 0b. Otherwise report it. |
 | 6 | `BLOCKED:` lists posts only a human can move (`autoblog-hold` or a human-approved head) | Name each one and why at the top of the report. Do not revise them. A post held after two revisions is closed instead and listed on `CLOSED:`; name those too. |
-| 3 | Still waiting after 45 min (Codex slow, CI queued) | Report it. The morning sweep publishes it. |
+| 3 | Still waiting after 45 min (Bugbot slow, CI queued) | Report it. The morning sweep publishes it. |
 
-A Codex that is out of quota never reviews: `publish` reports those posts as
-`delayed`, and merge-pending merges them once its 1-hour delay has passed.
+A Bugbot that never finishes never reviews: merge-pending merges those posts once its 1-hour delay has passed.
 `publish` keeps waiting past 45 minutes (up to 90) when that delay is all that
 is left, so such a post merges in the same run; only a post still waiting
 after that goes to the morning sweep.
@@ -454,7 +453,7 @@ rounds (round 3 is the last).
 
 ```bash
 npm run autoblog:claude -- refresh-handoff               # pushes blog/refresh-<date>-<slug>
-npm run autoblog:claude -- publish                       # waits for finalize + CI + Codex, then merges it
+npm run autoblog:claude -- publish                       # waits for finalize + CI + Bugbot, then merges it
 ```
 
 `refresh-handoff` pushes only a passing review. After the last round a failed
@@ -464,7 +463,7 @@ Monday picks again. Report it; that is not an error. If the push is refused
 runs only on `blog/refresh-*`.
 
 `publish` treats the refresh PR like a post. The only difference: a refresh is
-never revised. `publish` closes a held refresh PR (Codex P0/P1) with
+never revised. `publish` closes a held refresh PR (Bugbot High/Medium) with
 `autoblog-refresh-dropped` and lists it on `CLOSED:`. A refresh whose CI failed
 is shown on its own line, not on `BROKEN:`. Report it.
 

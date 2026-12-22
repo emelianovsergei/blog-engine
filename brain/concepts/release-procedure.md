@@ -16,7 +16,7 @@ There is no registry publish.
 
 1. On a branch: `npm test`, `npm run build`, `npm run wiki:ingest && npm run wiki:lint`.
 2. Bump `version` in `package.json` (semver: new CLI or new exported API → minor).
-3. Open the PR; wait for Codex 👍 / no findings; merge.
+3. Open the PR; wait for the `Cursor Bugbot` check (`success` / no findings); merge.
 4. On `main` after the merge: `git tag vX.Y.Z && git push origin vX.Y.Z`
    (tags are the only artefact consumers can pin).
 
