@@ -1,43 +1,53 @@
 ---
 type: "concept"
-title: "Codex P0/P1 Self-Heal"
-description: "Bounded rewrite loop that clears unresolved Codex P0/P1 comments on an otherwise approved autoblog PR so merge-pending can ship."
-tags: ["concepts", "ci", "automation", "codex", "review"]
-timestamp: "2026-09-25"
+title: "Bugbot High/Medium Self-Heal"
+description: "Bounded rewrite loop that clears unresolved Bugbot High/Medium comments on an otherwise approved autoblog PR so merge-pending can ship."
+tags: ["concepts", "ci", "automation", "bugbot", "review"]
+timestamp: "2026-12-22"
 sources: []
 ---
-# Codex P0/P1 Self-Heal
+# Bugbot High/Medium Self-Heal
+
+This page used to describe Codex P0/P1 heal. The filename and
+`[[concepts/codex-heal]]` link stay so existing references keep working.
+GitHub PR review is now Cursor Bugbot (`cursor[bot]`, check run
+`Cursor Bugbot`). Codex auto-review is disabled.
 
 [[concepts/autofix-loop]] recovers from a failing **AI review**. [[concepts/ci-heal]]
 recovers from red **CI**. Neither sees the state that actually stranded Pulse
 #381 and Promax #299: AI review PASS, CI green, `autoblog-approved-pending`,
-and an unresolved Codex **P1** that `autoblog-merge-pending` skip-logs while
-the job stays green. Generate's in-flight lock then drops the next daily slot.
+and an unresolved reviewer **Medium** (legacy: Codex P1) that
+`autoblog-merge-pending` skip-logs while the job stays green. Generate's
+in-flight lock then drops the next daily slot.
 
-`examples/autoblog-codex-heal.yml` is the net for that state.
+`examples/autoblog-codex-heal.yml` is the net for that state. The workflow
+file name is unchanged; the job is `Autoblog Bugbot Heal`.
 
 ## State machine
 
 ```
-unresolved Codex P0/P1 on current HEAD
+unresolved Bugbot High/Medium on current HEAD
     no AUTOBLOG_PAT ──────────────► skip + comment
     [autoblog-codexfix] count ≥ cap ► autoblog-codex-p1 + handoff
-    else ─► map comments to ReviewResult (P2 dropped) ► blog-engine-rewrite
+    else ─► map comments to ReviewResult (Low dropped) ► blog-engine-rewrite
             ► blog:check ► npm run build ► commit [autoblog-codexfix]
-            ► reply in each P0/P1 thread ► push with PAT ► `@codex review`
+            ► reply in each High/Medium thread ► push with PAT ► `bugbot run`
 
-unresolved Codex P0/P1 only on an older SHA
-    Codex has not judged current HEAD ► wait
-    Codex judged HEAD with no new P0/P1 ► resolve old P0/P1 threads (leave P2)
+unresolved Bugbot High/Medium only on an older SHA
+    Bugbot has not judged current HEAD ► wait
+    Bugbot judged HEAD with no new High/Medium ► resolve old High/Medium threads (leave Low)
 
-no unresolved P0/P1 ► noop (merge-pending may ship)
+no unresolved High/Medium ► noop (merge-pending may ship)
 ```
 
-P0 always holds in merge-pending. P1 holds when `AUTOBLOG_HOLD_ON_CODEX_P1`
-is true. P2 never heals and never holds.
+High always holds in merge-pending. Medium holds when `AUTOBLOG_HOLD_ON_CODEX_P1`
+is true (the variable name is unchanged). Low never heals and never holds.
 
-Do **not** comment `@codex address that feedback`. That path also rewrites
-P2s, has no attempt cap, and has no build gate.
+Severity mapping: Bugbot **High** = legacy P0, **Medium** = legacy P1,
+**Low** = legacy P2. Leftover Codex badges still parse.
+
+Do **not** ask Bugbot to rewrite the PR from a comment. That path has no
+attempt cap and no build gate.
 
 ## Loop-prevention
 
@@ -46,27 +56,34 @@ P2s, has no attempt cap, and has no build gate.
   builds). Successful pushes still use `[autoblog-codexfix]` in the commit
   message. Cap is `AUTOBLOG_MAX_CODEXFIX` (default 2). `autoblog-codex-p1`
   is terminal: eligibility skips it. Separate from `[autoblog-autofix]` /
-  `[autoblog-cifix]`.
-- A clean Codex pass is a review whose `commit_id` equals HEAD, or a 👍 on
-  the `@codex review` comment that embeds that SHA. Issue-level 👍 is ignored.
-- Do not resolve P0/P1 threads on the push. Merge-pending holds on any
-  unresolved P1; resolving immediately would let it squash a head Codex has
-  not seen. Resolve only after Codex has judged the new HEAD (review
-  `commit_id == HEAD`, or a 👍 whose `created_at` is after the HEAD commit).
-- Codex does not re-review on `synchronize`. The healer comments
-  `@codex review` after the PAT push.
-- Trigger is `pull_request_review` from `chatgpt-codex-connector[bot]`, plus
-  an hourly `:25` scan and `workflow_dispatch`. Not `synchronize`, so the
-  PAT push cannot cancel the job that just pushed.
+  `[autoblog-cifix]`. Marker and label names stay so in-flight consumer PRs
+  keep their counters.
+- A Bugbot pass is the `Cursor Bugbot` check on HEAD: `success` is clean;
+  `neutral` or `failure` means findings (or a cancelled/error run). The
+  check is commit-bound, so a clean pass is machine-verifiable.
+- Do not resolve High/Medium threads on the push. Merge-pending holds on any
+  unresolved Medium; resolving immediately would let it squash a head Bugbot
+  has not seen. Resolve only after Bugbot has judged the new HEAD (the check
+  on that SHA has completed).
+- Bugbot auto-reviews on `synchronize` after a PAT push. The healer also
+  comments `bugbot run` after the push. Bugbot ignores that command when a
+  bot or GitHub App posts it, so the comment uses `AUTOBLOG_PAT`.
+- Trigger is `pull_request_review` from `cursor[bot]`, `check_run` completed
+  for `Cursor Bugbot` (a clean pass may post no review), plus a daily scan
+  and `workflow_dispatch`. Not `synchronize`, so the PAT push cannot cancel
+  the job that just pushed.
 - Backfill PRs are skipped (do not rewrite old bodies).
 
 Mapper: `examples/scripts/codex-comments-to-review.sh`. Consumers copy it to
-`.github/scripts/`. No engine pin bump — Promax stays on v0.15.0.
+`.github/scripts/`. The filename is unchanged. No engine pin bump — Promax
+stays on v0.15.0.
 
 See [[concepts/delivery-guarantee]], [[concepts/autofix-loop]],
 [[concepts/unreachable-success-path]].
 
 PRs labelled `autoblog-claude-reviewed` are not eligible. Grok rewrites are
-off for Claude-written posts, so an unresolved P0/P1 on one holds for a human.
-The watchdog surfaces it after the merge delay plus 3h. See
+off for Claude-written posts, so an unresolved High/Medium on one holds for a
+human. The watchdog surfaces it after the merge delay plus 3h. See
 [[concepts/claude-writer]].
+
+## Custom Notes

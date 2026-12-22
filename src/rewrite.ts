@@ -277,7 +277,7 @@ function mergeFaqAnswers(
   return merged;
 }
 
-/** A Codex heal location is `file.mdx:line`, not `frontmatter.faqs`. Prose that asks to change a FAQ answer is enough. */
+/** A Bugbot heal location is `file.mdx:line`, not `frontmatter.faqs`. Prose that asks to change a FAQ answer is enough. */
 function issueRequestsFaqAnswerEdit(issue: FaqIssue): boolean {
   const loc = issue.location ?? "";
   const text = `${issue.message}\n${issue.suggestion}`;

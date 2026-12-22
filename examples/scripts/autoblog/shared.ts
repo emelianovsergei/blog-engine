@@ -242,7 +242,7 @@ export function relayClient(
  * shares friendly homeowner information; it is not a safety guide. On
  * 2026-10-05 a heat-wave "24-hour AC repair" post was closed after two
  * revisions because every fix to its safety advice (evacuating before the
- * breaker, when to call 911, a fan cutoff) drew a new Codex P1.
+ * breaker, when to call 911, a fan cutoff) drew a new Bugbot Medium finding.
  *
  * Matched against what names a topic (a candidate's topic and query, a plan's
  * title and keywords), not against prose, so "turn the power off first" in a

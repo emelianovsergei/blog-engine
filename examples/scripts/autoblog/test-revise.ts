@@ -9,19 +9,19 @@ import {
   REVISION_MARKER,
   ciSummary,
   classifyPr,
-  codexOnHead,
-  headRequestComments,
+  bugbotOnHead,
   isClaudePostPr,
   isClaudeRefreshPr,
   isRoutineMarker,
   publishVerdict,
-  codexSeverity,
+  reviewSeverity,
   reportFindings,
   revisionCount,
-  codexTitle,
+  reviewTitle,
   revisionPlan,
   withoutAutoLinks,
   type CcrThread,
+  type CheckRun,
   type OpenPr,
   type ReviewComment,
 } from "./revise";
@@ -29,13 +29,19 @@ import { offLimitsTopic } from "./shared";
 
 const badge = (p: string) =>
   `**<sub><sub>![${p} Badge](https://img.shields.io/badge/${p}-orange?style=flat)</sub></sub>  Fix the thing**\n\nWhy it matters.\n\nUseful? React with 👍 / 👎.`;
+const bugbot = (severity: "High" | "Medium" | "Low") =>
+  `### Fix the thing\n\n**${severity} Severity**\n\nWhy it matters.\n\n<sup>Reviewed by Cursor Bugbot for commit \`abc1234\`. Configure here.</sup>`;
 
-// ── codexSeverity / codexTitle ──────────────────────────────────────────────
-assert.equal(codexSeverity(badge("P0")), "P0");
-assert.equal(codexSeverity(badge("P1")), "P1");
-assert.equal(codexSeverity("![P2 Badge](x)"), "P2", "alt-text form");
-assert.equal(codexSeverity("just a comment"), undefined);
-assert.equal(codexTitle(badge("P1")), "**  Fix the thing**\n\nWhy it matters.");
+// ── reviewSeverity / reviewTitle ────────────────────────────────────────────
+assert.equal(reviewSeverity(bugbot("High")), "P0");
+assert.equal(reviewSeverity(bugbot("Medium")), "P1");
+assert.equal(reviewSeverity(bugbot("Low")), "P2");
+assert.equal(reviewSeverity(badge("P0")), "P0", "legacy Codex P0 still maps");
+assert.equal(reviewSeverity(badge("P1")), "P1", "legacy Codex P1 still maps");
+assert.equal(reviewSeverity("![P2 Badge](x)"), "P2", "alt-text form");
+assert.equal(reviewSeverity("just a comment"), undefined);
+assert.equal(reviewTitle(bugbot("Medium")), "Fix the thing\n\nWhy it matters.");
+assert.equal(reviewTitle(badge("P1")), "**  Fix the thing**\n\nWhy it matters.");
 
 // ── classifyPr ──────────────────────────────────────────────────────────────
 const pr = (labels: string[], ref = "blog/claude-2026-09-26"): OpenPr => ({
@@ -44,7 +50,12 @@ const pr = (labels: string[], ref = "blog/claude-2026-09-26"): OpenPr => ({
   head: { ref, sha: "a".repeat(40) },
   labels: ["autoblog", "autoblog-claude-reviewed", ...labels].map((name) => ({ name })),
 });
-const codex = (id: number, p: string): ReviewComment => ({ id, body: badge(p), user: { login: "chatgpt-codex-connector[bot]" } });
+const finding = (id: number, p: string): ReviewComment => ({
+  id,
+  body: p === "P0" ? bugbot("High") : p === "P1" ? bugbot("Medium") : bugbot("Low"),
+  user: { login: "cursor[bot]" },
+});
+const codex = finding;
 const thread = (id: number, over: Partial<CcrThread> = {}): CcrThread => ({
   resolved: false,
   outdated: false,
@@ -66,11 +77,11 @@ const refreshPr = pr([], "blog/refresh-2026-09-28-some-post");
 assert.equal(isClaudeRefreshPr(refreshPr), true);
 assert.equal(isClaudePostPr(refreshPr), false, "revise --list never picks up a refresh");
 assert.equal(isClaudeRefreshPr({ ...refreshPr, labels: [{ name: "autoblog" }, { name: "autoblog-refresh" }] }), false, "an API-key refresh is not the session's");
-assert.deepEqual(classifyPr(refreshPr, [thread(1)], [codex(1, "P1")], [])?.reasons, ["Codex P1"], "a Codex P1 holds a refresh");
+assert.deepEqual(classifyPr(refreshPr, [thread(1)], [codex(1, "P1")], [])?.reasons, ["Bugbot Medium"], "a Bugbot Medium finding holds a refresh");
 assert.equal(classifyPr(refreshPr, [], [], []), undefined, "a clean refresh is not held");
 
 let held = classifyPr(pr([]), [thread(1)], [codex(1, "P1")], []);
-assert.deepEqual(held?.reasons, ["Codex P1"], "a current P1 holds");
+assert.deepEqual(held?.reasons, ["Bugbot Medium"], "a current Medium finding holds");
 assert.equal(held?.findings[0].commentId, 1);
 assert.equal(held?.blocked, undefined);
 
@@ -83,15 +94,15 @@ assert.equal(
 );
 assert.deepEqual(
   classifyPr(pr([]), [thread(1, { outdated: true })], [codex(1, "P0")], [])?.reasons,
-  ["Codex P0"],
-  "an outdated P0 still holds (merge-pending rule)",
+  ["Bugbot High"],
+  "an outdated High finding still holds (merge-pending rule)",
 );
 assert.equal(classifyPr(pr([]), [thread(1, { resolved: true })], [codex(1, "P0")], []), undefined, "resolved threads do not hold");
 assert.equal(classifyPr(pr([]), [thread(1)], [codex(1, "P2")], []), undefined, "a P2 alone does not hold");
 assert.equal(
   classifyPr(pr([]), [thread(1)], [{ id: 1, body: badge("P1"), user: { login: "someone" } }], []),
   undefined,
-  "only Codex comments count",
+  "only Bugbot comments count",
 );
 assert.equal(classifyPr(pr([]), [thread(1)], [], []), undefined, "a thread whose comment is missing is ignored");
 
@@ -102,7 +113,7 @@ assert.deepEqual(classifyPr(pr(["autoblog-review-failed"]), [], [], [])?.reasons
 assert.deepEqual(classifyPr(pr(["autoblog-link-repair-needed"]), [], [], [])?.reasons, ["dead link"]);
 assert.deepEqual(
   classifyPr(pr([]), [thread(1), thread(2)], [codex(1, "P1"), codex(2, "P1")], [])?.reasons,
-  ["Codex P1"],
+  ["Bugbot Medium"],
   "reasons are de-duplicated",
 );
 
@@ -199,7 +210,7 @@ assert.equal(
 
 // ── blocking flag on Codex findings ─────────────────────────────────────────
 held = classifyPr(pr([]), [thread(1), thread(2)], [codex(1, "P1"), codex(2, "P2")], []);
-assert.deepEqual(held?.findings.map((f) => [f.severity, f.blocking]), [["P1", true], ["P2", false]], "only P0/P1 are blocking; resolve leaves P2 open");
+assert.deepEqual(held?.findings.map((f) => [f.severity, f.blocking]), [["P1", true], ["P2", false]], "only High/Medium are blocking; resolve leaves Low open");
 
 // ── reportFindings ──────────────────────────────────────────────────────────
 const failedReport = {
@@ -243,7 +254,7 @@ assert.match(
   "a keyed scores object is read too",
 );
 assert.deepEqual(reportFindings(failedReport, ["dead link"]).map((f) => f.kind), ["link"], "dead link reason: links only");
-assert.deepEqual(reportFindings(failedReport, ["Codex P1"]), [], "a Codex-only hold adds nothing from the report");
+assert.deepEqual(reportFindings(failedReport, ["Bugbot Medium"]), [], "a Bugbot-only hold adds nothing from the report");
 assert.deepEqual(
   reportFindings({ claudeReview: { result: { pass: true, issues: [{ severity: "major", message: "x" }] } } }, ["session review failed"]).map((f) => f.kind),
   ["review"],
@@ -340,7 +351,7 @@ assert.deepEqual(
   { pending: [], failing: [] },
   "CI reported only through commit statuses counts, as in merge-pending's rollup",
 );
-assert.deepEqual(ciSummary([run("Heal PR 12", "failure", "1"), run("tests", "success", "1")], []), { pending: [], failing: [] }, "Codex Heal helpers are ignored");
+assert.deepEqual(ciSummary([run("Heal PR 12", "failure", "1"), run("tests", "success", "1")], []), { pending: [], failing: [] }, "Bugbot Heal helpers are ignored");
 assert.deepEqual(
   ciSummary([{ ...run("review", "cancelled", "1"), workflow: "Autoblog Review" }, { ...run("review", "success", "2"), workflow: "CI" }], []).failing,
   ["review"],
@@ -350,75 +361,39 @@ assert.deepEqual(
   ciSummary([{ ...run("review", "cancelled", "1"), workflow: "CI" }, { ...run("review", "success", "2"), workflow: "CI" }], []).failing,
   [],
 );
-assert.deepEqual(ciSummary([{ ...run("heal", "failure", "1"), workflow: "Autoblog Codex Heal" }, run("tests", "success", "1")], []).failing, []);
+assert.deepEqual(ciSummary([{ ...run("heal", "failure", "1"), workflow: "Autoblog Bugbot Heal" }, run("tests", "success", "1")], []).failing, []);
+assert.deepEqual(
+  ciSummary([{ ...run("Cursor Bugbot", "neutral", "1"), conclusion: "neutral" }, run("tests", "success", "1")], []).failing,
+  [],
+  "Cursor Bugbot is a review gate, not CI; a neutral findings check is not a CI failure",
+);
 assert.deepEqual(
   ciSummary([{ ...run("tests", "cancelled", "1"), started_at: null, completed_at: "2026-09-28T09:01:00Z" }, { ...run("tests", "success", "1"), started_at: "2026-09-28T09:02:00Z" }], []).failing,
   [],
   "a run cancelled while queued is dated by its completion time",
 );
 
-const bot = { login: "chatgpt-codex-connector[bot]" };
-const none = { request: [], pr: [], soleHead: true };
-const at = "2026-09-28T09:00:00Z";
-const up = (created_at: string) => ({ user: bot, content: "+1", created_at });
-assert.equal(codexOnHead("h1", at, [{ user: bot, commit_id: "h1" }], none, []), "reviewed");
-assert.equal(codexOnHead("h1", at, [{ user: bot, commit_id: "h0" }], none, []), "pending", "a review of an older head does not count");
-assert.equal(
-  codexOnHead("h1", at, [], { ...none, request: [up("2026-09-28T09:05:00Z")] }, []),
-  "reviewed",
-  "a 👍 on the request naming this head means Codex found nothing",
-);
-assert.equal(
-  codexOnHead("h1", at, [], { ...none, pr: [up("2026-09-28T09:05:00Z")] }, []),
-  "reviewed",
-  "a 👍 on a PR that never had another head is about this head",
-);
-assert.equal(
-  codexOnHead("h1", at, [], { ...none, pr: [up("2026-09-28T09:05:00Z")], soleHead: false }, []),
-  "pending",
-  "a PR-level 👍 cannot prove which head it was for once the head changed",
-);
-assert.equal(codexOnHead("h1", at, [], { ...none, pr: [up("2026-09-27T09:05:00Z")] }, []), "pending");
-assert.equal(
-  codexOnHead("h1", at, [], none, [{ user: bot, body: "You have reached your Codex usage limits", created_at: "2026-09-28T09:03:00Z" }]),
-  "limited",
-);
-const clean = (sha: string) => ({
-  user: bot,
-  body: `Codex Review: Didn't find any major issues. Bravo.\n\n**Reviewed commit:** \`${sha}\``,
-  created_at: "2026-10-03T08:57:28Z",
+const bugbotRun = (over: Partial<CheckRun> = {}): CheckRun => ({
+  name: "Cursor Bugbot",
+  status: "completed",
+  conclusion: "success",
+  ...over,
 });
-assert.equal(
-  codexOnHead("ceb0a22b128727b881d2727fa6c7e9b26d132f26", at, [], { ...none, soleHead: false }, [clean("ceb0a22b12")]),
-  "reviewed",
-  "a clean-review comment naming this head counts (pulse-website#426)",
-);
-assert.equal(
-  codexOnHead("ceb0a22b128727b881d2727fa6c7e9b26d132f26", at, [], { ...none, soleHead: false }, [clean("bb56d49a11")]),
-  "pending",
-  "a clean-review comment about an older head does not count",
-);
-assert.equal(
-  codexOnHead("ceb0a22b128727b881d2727fa6c7e9b26d132f26", at, [], none, [{ ...clean("ceb0a22b12"), user: { login: "someone" } }]),
-  "pending",
-  "only Codex's own comment counts",
-);
-assert.deepEqual(
-  headRequestComments([{ id: 1, body: "@codex review" }, { id: 2, body: "@codex review\n\n<!-- autoblog-codex-heal-head: h1 -->" }, { id: 3, body: "<!-- autoblog-codex-heal-head: h0 -->" }], "h1").map((c) => c.id),
-  [2],
-);
+assert.equal(bugbotOnHead([bugbotRun()]), "reviewed");
+assert.equal(bugbotOnHead([bugbotRun({ conclusion: "neutral" })]), "reviewed", "neutral means Bugbot finished with findings");
+assert.equal(bugbotOnHead([bugbotRun({ conclusion: "failure" })]), "reviewed", "failure means Bugbot finished with findings");
+assert.equal(bugbotOnHead([bugbotRun({ status: "in_progress", conclusion: null })]), "pending");
+assert.equal(bugbotOnHead([run("tests", "success", "1")]), "pending", "CI success is not a Bugbot review");
+assert.equal(bugbotOnHead([]), "pending");
 
-const green = { finalized: true, approvedOnHead: true, pendingLabel: true, ci: { pending: [], failing: [] }, codex: "reviewed" as const };
+const green = { finalized: true, approvedOnHead: true, pendingLabel: true, ci: { pending: [], failing: [] }, review: "reviewed" as const };
 assert.equal(publishVerdict(green), "ready");
-assert.equal(publishVerdict({ ...green, codex: "limited" }), "delayed");
-assert.equal(publishVerdict({ ...green, codex: "pending" }), "wait");
-assert.equal(publishVerdict({ ...green, codex: "pending", approvedMinutes: 61 }), "ready", "past the merge delay, a silent Codex does not hold the post");
-assert.equal(publishVerdict({ ...green, codex: "limited", approvedMinutes: 30 }), "delayed");
-assert.equal(publishVerdict({ ...green, codex: "limited", approvedMinutes: 60 }), "ready");
+assert.equal(publishVerdict({ ...green, review: "pending" }), "wait");
+assert.equal(publishVerdict({ ...green, review: "pending", approvedMinutes: 61 }), "ready", "past the merge delay, a silent Bugbot does not hold the post");
 assert.equal(publishVerdict({ ...green, finalized: false }), "wait");
 assert.equal(publishVerdict({ ...green, ci: { pending: [], failing: ["tests"] } }), "broken");
 held = classifyPr(pr([]), [thread(1)], [codex(1, "P1")], []);
-assert.equal(publishVerdict({ ...green, held }), "held", "a Codex P1 sends it back to step 0b");
+assert.equal(publishVerdict({ ...green, held }), "held", "a Bugbot Medium finding sends it back to step 0b");
 assert.equal(publishVerdict({ ...green, held: held && { ...held, blocked: "autoblog-hold" } }), "blocked");
 assert.equal(publishVerdict({ ...green, paused: true }), "blocked", "autoblog-hold alone blocks a ready post");
 

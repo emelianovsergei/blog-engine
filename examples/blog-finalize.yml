@@ -173,7 +173,7 @@ jobs:
           # whichever branch carried it. The session pushes it to
           # autoblog-revise/<key>-<sha8>, not the PR branch, so the PR head only ever
           # moves to a finalized commit: on 2026-09-26 a handoff pushed onto the
-          # PR branch was reviewed by Codex half-finalized (old post, new inbox).
+          # PR branch was reviewed by Bugbot half-finalized (old post, new inbox).
           REVISION_OF=$(jq -r '.revisionOf // empty' "$INBOX/meta.json")
           if [ -n "$REVISION_OF" ]; then
             if [[ ! "$REVISION_OF" =~ ^blog/claude-[0-9]{4}-[0-9]{2}-[0-9]{2}(-[0-9]+)?$ ]]; then
@@ -654,13 +654,13 @@ jobs:
             # so CI and review see the new head (generate-blog-post.yml).
             gh pr close "$PR_NUM" || { echo "::error::Could not close #$PR_NUM to re-raise its events."; exit 1; }
             gh pr reopen "$PR_NUM" || { echo "::error::Closed #$PR_NUM but could not reopen it — reopen it by hand."; exit 1; }
-            # A revision replaced the post Codex reviewed. Ask it to review the
-            # finalized head: it answers a user's comment (the PAT), not a bot's.
-            # The SHA marker binds a clean 👍 on this comment to this head
-            # (autoblog-merge-pending, autoblog-codex-heal, `publish`).
+            # A revision replaced the post Bugbot reviewed. Ask it to review the
+            # finalized head: Bugbot ignores `bugbot run` from a bot/App, so
+            # this comment uses the PAT. The SHA marker records which head was
+            # requested (autoblog-merge-pending, autoblog-codex-heal, `publish`).
             if [ -n "$REVISION_OF" ] && [ "$HAS_PAT" = "true" ]; then
-              gh pr comment "$PR_NUM" --body "$(printf '@codex review\n\n<!-- autoblog-codex-heal-head: %s -->' "$(git rev-parse HEAD)")" \
-                || echo "::warning::Could not ask Codex to review the revision of #$PR_NUM."
+              gh pr comment "$PR_NUM" --body "$(printf 'bugbot run\n\n<!-- autoblog-codex-heal-head: %s -->' "$(git rev-parse HEAD)")" \
+                || echo "::warning::Could not ask Bugbot to review the revision of #$PR_NUM."
             fi
           else
             CREATE_LABELS=(--label autoblog --label autoblog-claude-reviewed)

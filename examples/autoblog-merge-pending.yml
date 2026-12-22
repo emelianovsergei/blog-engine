@@ -7,17 +7,18 @@
 # Dispatched by the Claude routine (`autoblog:claude publish`) as soon as a
 # post's gates pass; GitHub ran the old hourly cron only every 3-10 hours, so a
 # ready post sat unpublished for most of a day. The daily cron below is only a
-# fallback. A PR merges once Codex has reviewed its current head (a review on
-# that commit, or a 👍 after it was approved); without that, it waits
+# fallback. A PR merges once Bugbot has reviewed its current head (the
+# `Cursor Bugbot` check on that commit completed); without that, it waits
 # AUTOBLOG_MERGE_DELAY (default 1h) after the approval. Change with:
 #   gh variable set AUTOBLOG_MERGE_DELAY --body 1h
 #   gh variable set AUTOBLOG_HOLD_ON_CODEX_P1 --body true
 #
 # List open PRs with label `autoblog-approved-pending`, squash-merge each
 # one older than the delay. `autoblog-hold` skips (manual pause).
-# `autoblog-review-failed` skips. Unresolved Codex P0 comments always
-# skip. Unresolved Codex P1 comments skip when AUTOBLOG_HOLD_ON_CODEX_P1
-# is true (default). P2 nits ship.
+# `autoblog-review-failed` skips. Unresolved Bugbot High comments always
+# skip. Unresolved Bugbot Medium comments skip when AUTOBLOG_HOLD_ON_CODEX_P1
+# is true (default). Low nits ship. The env var name is unchanged so existing
+# consumer settings keep working.
 
 name: Autoblog Merge Pending
 
@@ -157,56 +158,40 @@ jobs:
             START_TS=$(date -u -d "$START" +%s)
             AGE=$((NOW - START_TS))
 
-            # Codex has looked at this exact head. Only signals bound to it
-            # count: a review with commit_id == head; a 👍 on an `@codex
-            # review` request that names this head (blog-finalize and
-            # autoblog-codex-heal add the SHA marker); or a 👍 on the PR
-            # itself when the PR never had another head (one commit, never
-            # force-pushed), so it can only be about this one. Codex also
-            # answers a clean re-review with a comment naming the commit
-            # ("Reviewed commit: `ceb0a22b12`") instead of a 👍
-            # (pulse-website#426, 2026-10-03): that counts when the commit it
-            # names is this head. That ends the wait early; the P0/P1 and CI
-            # gates below still apply.
-            CODEX_SEEN=$(jq -r --arg h "$HEAD_NOW" '[.[][] | select((.user.login // "" | sub("\\[bot\\]$"; "")) == "chatgpt-codex-connector" and .commit_id == $h)] | length' <<<"$REVIEWS")
-            if [ "${CODEX_SEEN:-0}" -eq 0 ] && REQ_IDS=$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${NUM}/comments" \
-                | jq -r --arg h "$HEAD_NOW" '[.[][]? | select(.body | contains("autoblog-codex-heal-head: " + $h)) | .id] | .[]'); then
-              for cid in $REQ_IDS; do
-                n=$(gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${cid}/reactions" \
-                  | jq '[.[] | select(.content == "+1" and (.user.login // "" | sub("\\[bot\\]$"; "")) == "chatgpt-codex-connector")] | length') || n=0
-                CODEX_SEEN=$(( ${CODEX_SEEN:-0} + ${n:-0} ))
-              done
-            fi
-            if [ "${CODEX_SEEN:-0}" -eq 0 ]; then
-              CODEX_SEEN=$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${NUM}/comments" \
-                | jq --arg h "$HEAD_NOW" '[.[][]? | select((.user.login // "" | sub("\\[bot\\]$"; "")) == "chatgpt-codex-connector")
-                    | (.body // "" | capture("Reviewed commit:[*\\s]*`(?<s>[0-9a-fA-F]{7,40})`")? | .s | ascii_downcase)
-                    | select(. as $s | $h | startswith($s))] | length') || CODEX_SEEN=0
-            fi
-            if [ "${CODEX_SEEN:-0}" -eq 0 ] \
-              && COMMITS=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${NUM}" --jq .commits) \
-              && FORCED=$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${NUM}/events" | jq '[.[][] | select(.event == "head_ref_force_pushed")] | length') \
-              && [ "$COMMITS" = "1" ] && [ "$FORCED" = "0" ] \
-              && REACTIONS=$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${NUM}/reactions"); then
-              CODEX_SEEN=$(jq -r --arg t "$APPROVED_AT" '[.[][] | select((.user.login // "" | sub("\\[bot\\]$"; "")) == "chatgpt-codex-connector" and .content == "+1" and .created_at >= $t)] | length' <<<"$REACTIONS")
+            # Bugbot has looked at this exact head when the Cursor Bugbot
+            # check on that commit has completed (success, neutral, or
+            # failure). That ends the wait early; the High/Medium and CI
+            # gates below still apply. A missing or unfinished check waits
+            # out AUTOBLOG_MERGE_DELAY so a silent reviewer cannot hold a
+            # post forever.
+            CODEX_SEEN=0
+            if CHECKS_JSON=$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_NOW}/check-runs?per_page=100"); then
+              CHECK_DONE=$(jq -r '
+                [.[].check_runs[]? | select(.name == "Cursor Bugbot")]
+                | sort_by(.started_at // "") | last
+                | if . != null and .status == "completed"
+                     and (.conclusion == "success" or .conclusion == "neutral" or .conclusion == "failure")
+                  then 1 else 0 end' <<<"$CHECKS_JSON") || CHECK_DONE=0
+              CODEX_SEEN=${CHECK_DONE:-0}
             fi
             if [ "${CODEX_SEEN:-0}" -gt 0 ]; then
-              WHY="Codex reviewed head ${HEAD_NOW:0:10}"
+              WHY="Bugbot reviewed head ${HEAD_NOW:0:10}"
             else
               WHY="age ${AGE}s >= $AUTOBLOG_MERGE_DELAY"
             fi
 
             if [ "$AGE" -lt "$THRESHOLD" ] && [ "${CODEX_SEEN:-0}" -eq 0 ]; then
               REMAIN=$(( (THRESHOLD - AGE + 59) / 60 ))
-              echo "PR #$NUM: too young (${REMAIN}m left in $AUTOBLOG_MERGE_DELAY window since ${APPROVED_AT:-createdAt}; Codex has not reviewed this head)"
+              echo "PR #$NUM: too young (${REMAIN}m left in $AUTOBLOG_MERGE_DELAY window since ${APPROVED_AT:-createdAt}; Bugbot has not reviewed this head)"
               continue
             fi
 
-            # Codex hold. P0 always blocks. P1 blocks when
-            # AUTOBLOG_HOLD_ON_CODEX_P1 is true. P2 nits ship. Unresolved
+            # Bugbot hold. High always blocks. Medium blocks when
+            # AUTOBLOG_HOLD_ON_CODEX_P1 is true. Low nits ship. Unresolved
             # threads only — a resolved finding is a human saying it is
             # done. GraphQL failure fail-closes (skip) so a token blip
-            # cannot publish a safety finding.
+            # cannot publish a safety finding. Legacy Codex P0/P1 badges
+            # still match so an in-flight thread is not lost.
             OWNER="${GITHUB_REPOSITORY%/*}"
             REPO="${GITHUB_REPOSITORY#*/}"
             if ! THREADS=$(gh api graphql -f query='
@@ -226,38 +211,40 @@ jobs:
                   }
                 }
               }' -f owner="$OWNER" -f name="$REPO" -F num="$NUM"); then
-              echo "PR #$NUM: skipped — could not read Codex review threads (fail-closed P0/P1 hold)"
+              echo "PR #$NUM: skipped — could not read Bugbot review threads (fail-closed High/Medium hold)"
               continue
             fi
             if [ "$(jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage // false' <<<"$THREADS")" = "true" ]; then
-              echo "PR #$NUM: skipped — more than 100 review threads (fail-closed P0/P1 hold)"
+              echo "PR #$NUM: skipped — more than 100 review threads (fail-closed High/Medium hold)"
               continue
             fi
-            # P0 always blocks, including outdated threads, until resolved
-            # or Codex re-reviews the new head. P1 outdated after a rewrite
+            # High always blocks, including outdated threads, until resolved
+            # or Bugbot re-reviews the new head. Medium outdated after a rewrite
             # is the auto-heal success path and must not hold.
             P0=$(jq -r '
               [.data.repository.pullRequest.reviewThreads.nodes[]? // empty
                 | select(.isResolved == false)
                 | .comments.nodes[]?
-                | select((.author.login // "" | sub("\\[bot\\]$"; "")) == "chatgpt-codex-connector")
-                | select(.body | test("badge/P0-|P0 Badge"; "i"))
+                | select((.author.login // "" | sub("\\[bot\\]$"; "")) == "cursor"
+                      or (.author.login // "" | sub("\\[bot\\]$"; "")) == "chatgpt-codex-connector")
+                | select(.body | test("High Severity|badge/P0-|P0 Badge"; "i"))
               ] | length' <<<"$THREADS")
             P1=$(jq -r '
               [.data.repository.pullRequest.reviewThreads.nodes[]? // empty
                 | select(.isResolved == false and .isOutdated == false)
                 | .comments.nodes[]?
-                | select((.author.login // "" | sub("\\[bot\\]$"; "")) == "chatgpt-codex-connector")
-                | select(.body | test("badge/P1-|P1 Badge"; "i"))
+                | select((.author.login // "" | sub("\\[bot\\]$"; "")) == "cursor"
+                      or (.author.login // "" | sub("\\[bot\\]$"; "")) == "chatgpt-codex-connector")
+                | select(.body | test("Medium Severity|badge/P1-|P1 Badge"; "i"))
               ] | length' <<<"$THREADS")
             if [ "${P0:-0}" -gt 0 ]; then
-              echo "::warning::PR #$NUM: skipped — $P0 unresolved Codex P0 comment(s). The Claude routine revises it (runbook step 0b)."
+              echo "::warning::PR #$NUM: skipped — $P0 unresolved Bugbot High comment(s). The Claude routine revises it (runbook step 0b)."
               continue
             fi
             HOLD_P1=$(printf '%s' "$AUTOBLOG_HOLD_ON_CODEX_P1" | tr '[:upper:]' '[:lower:]')
             case "$HOLD_P1" in true|1|yes)
               if [ "${P1:-0}" -gt 0 ]; then
-                echo "::warning::PR #$NUM: skipped — $P1 unresolved Codex P1 comment(s). The Claude routine revises it (runbook step 0b); or resolve the thread / set AUTOBLOG_HOLD_ON_CODEX_P1=false."
+                echo "::warning::PR #$NUM: skipped — $P1 unresolved Bugbot Medium comment(s). The Claude routine revises it (runbook step 0b); or resolve the thread / set AUTOBLOG_HOLD_ON_CODEX_P1=false."
                 continue
               fi
               ;;
@@ -320,8 +307,9 @@ jobs:
               continue
             fi
 
-            # Classify the rollup fail-closed. Helper Autoblog Codex Heal is
-            # ignored. CheckRun uses name/conclusion/status; StatusContext
+            # Classify the rollup fail-closed. Helper Autoblog Bugbot Heal
+            # and the Cursor Bugbot review check are ignored (findings are
+            # `neutral`, which is not a CI failure). CheckRun uses name/conclusion/status; StatusContext
             # uses context/state. Unknown terminal conclusions fail. Zero
             # remaining checks fail (same as old gh pr checks).
             # A CANCELLED check is ignored only when a passing run of
@@ -336,7 +324,10 @@ jobs:
               def ident: (.name // .context // "");
               def helper:
                 ((.workflowName // "") == "Autoblog Codex Heal")
-                or (ident | startswith("Heal PR "));
+                or ((.workflowName // "") == "Autoblog Bugbot Heal")
+                or (ident | startswith("Heal PR "))
+                or (ident == "Cursor Bugbot")
+                or (ident == "Cursor Bugbot Autofix");
               def pending:
                 ((.conclusion // "") == "")
                 and ((.status // .state // "") as $s
@@ -457,7 +448,7 @@ jobs:
               continue
             fi
 
-            # Codex can leave a P0/P1 after the earlier thread snapshot
+            # Bugbot can leave a High/Medium after the earlier thread snapshot
             # without moving HEAD, so --match-head-commit would still merge.
             if ! THREADS_NOW=$(gh api graphql -f query='
               query($owner:String!,$name:String!,$num:Int!) {
@@ -476,37 +467,39 @@ jobs:
                   }
                 }
               }' -f owner="$OWNER" -f name="$REPO" -F num="$NUM"); then
-              echo "PR #$NUM: skipped — could not re-read Codex threads immediately before merge"
+              echo "PR #$NUM: skipped — could not re-read Bugbot threads immediately before merge"
               continue
             fi
             P0_NOW=$(jq -r '
               [.data.repository.pullRequest.reviewThreads.nodes[]? // empty
                 | select(.isResolved == false)
                 | .comments.nodes[]?
-                | select((.author.login // "" | sub("\\[bot\\]$"; "")) == "chatgpt-codex-connector")
-                | select(.body | test("badge/P0-|P0 Badge"; "i"))
+                | select((.author.login // "" | sub("\\[bot\\]$"; "")) == "cursor"
+                      or (.author.login // "" | sub("\\[bot\\]$"; "")) == "chatgpt-codex-connector")
+                | select(.body | test("High Severity|badge/P0-|P0 Badge"; "i"))
               ] | length' <<<"$THREADS_NOW")
             P1_NOW=$(jq -r '
               [.data.repository.pullRequest.reviewThreads.nodes[]? // empty
                 | select(.isResolved == false and .isOutdated == false)
                 | .comments.nodes[]?
-                | select((.author.login // "" | sub("\\[bot\\]$"; "")) == "chatgpt-codex-connector")
-                | select(.body | test("badge/P1-|P1 Badge"; "i"))
+                | select((.author.login // "" | sub("\\[bot\\]$"; "")) == "cursor"
+                      or (.author.login // "" | sub("\\[bot\\]$"; "")) == "chatgpt-codex-connector")
+                | select(.body | test("Medium Severity|badge/P1-|P1 Badge"; "i"))
               ] | length' <<<"$THREADS_NOW")
             if [ "${P0_NOW:-0}" -gt 0 ]; then
-              echo "::warning::PR #$NUM: skipped — $P0_NOW unresolved Codex P0 arrived after the earlier snapshot"
+              echo "::warning::PR #$NUM: skipped — $P0_NOW unresolved Bugbot High arrived after the earlier snapshot"
               continue
             fi
             HOLD_P1=$(printf '%s' "$AUTOBLOG_HOLD_ON_CODEX_P1" | tr '[:upper:]' '[:lower:]')
             case "$HOLD_P1" in true|1|yes)
               if [ "${P1_NOW:-0}" -gt 0 ]; then
-                echo "::warning::PR #$NUM: skipped — $P1_NOW unresolved Codex P1 arrived after the earlier snapshot"
+                echo "::warning::PR #$NUM: skipped — $P1_NOW unresolved Bugbot Medium arrived after the earlier snapshot"
                 continue
               fi
               ;;
             esac
 
-            echo "PR #$NUM: $WHY, CI green, labels and Codex threads re-verified — marking ready + squash-merging."
+            echo "PR #$NUM: $WHY, CI green, labels and Bugbot threads re-verified — marking ready + squash-merging."
             # Belt-and-suspenders mark-ready: a draft PR can't be squash-merged
             # and GITHUB_TOKEN is FORBIDDEN from marking one ready, so BOTH the
             # mutation and the `gh pr ready` fallback use the PAT. The node-id

@@ -65,8 +65,7 @@ import {
   REVISION_MARKER,
   ciSummary,
   classifyPr,
-  codexOnHead,
-  headRequestComments,
+  bugbotOnHead,
   isClaudePostPr,
   isClaudeRefreshPr,
   isRoutineMarker,
@@ -845,13 +844,13 @@ function reviewNeighbours(exclude: string): ExistingPostLike[] {
 }
 
 /**
- * Site rules the engine's rubric does not carry. Codex held three posts in a
- * row (2026-09-26..28) for a made-up service call told as the company's own
- * job, after the reviewer had praised it as "believable". The documented jobs
- * are listed so the reviewer can tell a real one from an invented one. Safety
- * and emergency guidance is out of scope too (see offLimitsTopic): a heat-wave
- * post was closed on 2026-10-05 after its safety advice drew a new Codex P1 at
- * every revision.
+ * Site rules the engine's rubric does not carry. The previous PR reviewer held
+ * three posts in a row (2026-09-26..28) for a made-up service call told as the
+ * company's own job, after the reviewer had praised it as "believable". The
+ * documented jobs are listed so the reviewer can tell a real one from an
+ * invented one. Safety and emergency guidance is out of scope too (see
+ * offLimitsTopic): a heat-wave post was closed on 2026-10-05 after its safety
+ * advice drew a new Medium finding at every revision.
  */
 function editorialPolicy(topicFixed = false): string {
   const dir = path.join(ROOT, "content", "our-work");
@@ -1012,7 +1011,7 @@ function cmdHandoff(): void {
 
 /**
  * A finished post can be held on its PR by things no workflow fixes any more:
- * a Codex P0/P1 comment (Codex Heal needed a paid API, so it is off), a failed
+ * a Bugbot High/Medium comment (Bugbot Heal needed a paid API, so it is off), a failed
  * session review, or a dead link the generator could not unlink. `revise`
  * finds those PRs and rebuilds this workspace from one of them (the run
  * report's plan, topic and keyword research, the finalized body), so the
@@ -1298,7 +1297,7 @@ function cmdRevisePrepare(prNumber: number, force: boolean): void {
 /**
  * Waits until finalize has replaced the PR head the revision started from with
  * a commit it finalized (an `autoblog/finalized` status from github-actions).
- * Until then the old head still carries its approval: resolving the Codex
+ * Until then the old head still carries its approval: resolving the Bugbot
  * threads early would clear the only thing holding it, and merge-pending could
  * publish the unfixed post if finalize is slow or fails.
  */
@@ -1372,7 +1371,7 @@ async function cmdReviseResolve(): Promise<void> {
   const open = (id: number) => !threads.some((t) => t.resolved && t.comment_ids.includes(id));
   let failed = 0;
   // Blocking threads only: a P2 the session was free to leave stays open for later review.
-  for (const f of rev.findings.filter((x) => x.kind === "codex" && x.commentId && x.blocking && open(x.commentId))) {
+  for (const f of rev.findings.filter((x) => (x.kind === "bugbot" || x.kind === "codex") && x.commentId && x.blocking && open(x.commentId))) {
     try {
       if (!already) {
         githubApi("POST", `/repos/${owner}/${name}/pulls/${rev.pr}/comments/${f.commentId}/replies`, {
@@ -1425,16 +1424,7 @@ function publishState(pr: OpenPr, restartRuns = false): { verdict: PublishVerdic
   const reviews = githubList<{ user?: { login?: string }; commit_id?: string; state?: string; submitted_at?: string }>(`${repo}/pulls/${pr.number}/reviews`);
   const approvals = reviews.filter((r) => r.state === "APPROVED" && r.commit_id === head);
   const approvedAt = approvals.map((r) => r.submitted_at ?? "").sort().pop() || undefined;
-  // Codex 👍s count only when bound to this head (see codexOnHead).
-  type Reaction = { user?: { login?: string }; content?: string; created_at?: string };
-  const requestReactions = headRequestComments(issueComments, head)
-    .flatMap((c) => githubList<Reaction>(`${repo}/issues/comments/${c.id}/reactions`));
   const pull = githubApi("GET", `${repo}/pulls/${pr.number}`) as { commits?: number; mergeable_state?: string };
-  const commits = pull.commits;
-  const forcePushed = githubList<{ event?: string }>(`${repo}/issues/${pr.number}/events`)
-    .some((e) => e.event === "head_ref_force_pushed");
-  const soleHead = commits === 1 && !forcePushed;
-  const prReactions = soleHead ? githubList<Reaction>(`${repo}/issues/${pr.number}/reactions`) : [];
   const statuses = githubList<CommitStatus>(`${repo}/commits/${head}/statuses`);
   // merge-pending tells checks apart by workflow as well as name; REST check
   // runs carry only their check suite, so name it from the head's workflow runs.
@@ -1529,7 +1519,7 @@ function publishState(pr: OpenPr, restartRuns = false): { verdict: PublishVerdic
       }
       return { ...ci, pending };
     })(),
-    codex: codexOnHead(head, approvedAt, reviews, { request: requestReactions, pr: prReactions, soleHead }, issueComments),
+    review: bugbotOnHead(runs),
     held,
     paused: labels.includes("autoblog-hold"),
   };
@@ -1538,11 +1528,9 @@ function publishState(pr: OpenPr, restartRuns = false): { verdict: PublishVerdic
   const delay = Number(process.env.AUTOBLOG_MERGE_DELAY_MINUTES ?? "60");
   const verdict = publishVerdict(state, delay);
   // Minutes until merge-pending's delay ends, when that delay is all that is
-  // left: Codex is out of quota ("delayed") or silent, and every other gate
-  // passed. cmdPublish waits that long instead of leaving the post to the
-  // morning sweep (2026-10-04: both posts sat 4.5 hours behind a Codex quota).
-  const onlyDelay = verdict === "delayed" ||
-    (verdict === "wait" && state.codex === "pending" && publishVerdict({ ...state, codex: "reviewed" }, delay) === "ready");
+  // left: Bugbot is silent and every other gate passed. cmdPublish waits that
+  // long instead of leaving the post to the morning sweep.
+  const onlyDelay = verdict === "wait" && state.review === "pending" && publishVerdict({ ...state, review: "reviewed" }, delay) === "ready";
   const delayLeft = onlyDelay ? Math.max(0, delay - (state.approvedMinutes ?? 0)) : undefined;
   const detail =
     verdict === "held" || verdict === "blocked"
@@ -1556,13 +1544,11 @@ function publishState(pr: OpenPr, restartRuns = false): { verdict: PublishVerdic
               !finalized && "finalize",
               !state.approvedOnHead && "Claude review approval",
               state.ci.pending.length > 0 && `CI (${state.ci.pending.join(", ")})`,
-              state.codex === "pending" && "Codex review",
+              state.review === "pending" && "Bugbot review",
             ].filter(Boolean).join(", ") || "labels"
-          : verdict === "delayed"
-            ? "Codex is out of quota: merge-pending's delay applies"
-            : state.codex === "reviewed"
-              ? "all gates passed"
-              : "all gates passed; Codex did not review, the merge delay has passed";
+          : state.review === "reviewed"
+            ? "all gates passed"
+            : "all gates passed; Bugbot did not review, the merge delay has passed";
   return { verdict, detail, delayLeft };
 }
 
@@ -1674,8 +1660,8 @@ async function cmdPublish(): Promise<void> {
     }
     results = results.filter((r) => !closed.includes(r.pr.number));
     todayOpen = results.some((r) => isToday(r.pr));
-    // "delayed" (Codex out of quota) turns "ready" once the merge delay passes,
-    // possibly within this run: keep waiting for it too.
+    // A silent Bugbot turns "ready" once the merge delay passes, possibly
+    // within this run: keep waiting for it too.
     const waiting = (!sweep && !todayOpen && !todayMerged && !todayClosed) || results.some((r) => r.verdict === "wait" || r.verdict === "delayed");
     const delayLeft = Math.max(-1, ...results.map((r) => r.delayLeft ?? -1));
     if (waiting && delayLeft >= 0) deadline = Math.min(cap, Math.max(deadline, Date.now() + (delayLeft + 2) * 60_000));

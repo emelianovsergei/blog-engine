@@ -6,13 +6,17 @@
 
 export const REVISION_MARKER = "<!-- autoblog-revision -->";
 export const MAX_REVISIONS = 2;
-export const CODEX = "chatgpt-codex-connector";
+/** Bare login of the PR reviewer. GraphQL reports `cursor`; REST reports `cursor[bot]`. */
+export const BUGBOT = "cursor";
+/** @deprecated Use BUGBOT. Kept so older consumer copies still compile. */
+export const CODEX = BUGBOT;
+export const BUGBOT_CHECK = "Cursor Bugbot";
 
 export interface Finding {
-  kind: "codex" | "review" | "rule" | "gate" | "link";
+  kind: "bugbot" | "codex" | "review" | "rule" | "gate" | "link";
   severity: string;
   text: string;
-  /** What holds the PR. `revise --resolve` closes only these Codex threads; an optional P2 stays open. */
+  /** What holds the PR. `revise --resolve` closes only these Bugbot threads; an optional Low stays open. */
   blocking?: boolean;
   commentId?: number;
   path?: string;
@@ -33,16 +37,44 @@ export interface HeldPr {
   capped?: boolean;
 }
 
-export function codexSeverity(body: string): string | undefined {
+/**
+ * Hold taxonomy shared with merge-pending: High/P0 always hold, Medium/P1 hold
+ * when current, Low/P2 never hold. Bugbot comments carry `**High Severity**`
+ * (etc.); leftover Codex badges still parse so an in-flight thread is not lost.
+ */
+export function reviewSeverity(body: string): string | undefined {
+  if (/\*\*High Severity\*\*|^High Severity$/im.test(body) || /badge\/P0-|P0 Badge/i.test(body)) return "P0";
+  if (/\*\*Medium Severity\*\*|^Medium Severity$/im.test(body) || /badge\/P1-|P1 Badge/i.test(body)) return "P1";
+  if (/\*\*Low Severity\*\*|^Low Severity$/im.test(body) || /badge\/P2-|P2 Badge/i.test(body)) return "P2";
   const m = body.match(/badge\/(P[0-3])-|(P[0-3]) Badge/i);
   return m ? (m[1] ?? m[2]).toUpperCase() : undefined;
 }
 
-export function codexTitle(body: string): string {
+/** @deprecated Use reviewSeverity. */
+export const codexSeverity = reviewSeverity;
+
+export function reviewTitle(body: string): string {
   return body
-    .replace(/<sub>|<\/sub>|!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/<sub>|<\/sub>|<\/?sup>|!\[[^\]]*\]\([^)]*\)/g, "")
     .replace(/Useful\? React with[\s\S]*$/, "")
+    .replace(/Reviewed by Cursor Bugbot[\s\S]*$/i, "")
+    .replace(/^\s*\**\s*(?:High|Medium|Low) Severity\s*\**\s*$/gim, "")
+    .replace(/^#+\s*/gm, "")
+    .replace(/\n{3,}/g, "\n\n")
     .trim();
+}
+
+/** @deprecated Use reviewTitle. */
+export const codexTitle = reviewTitle;
+
+function isReviewerLogin(login: string): boolean {
+  return login.replace(/\[bot\]$/, "") === BUGBOT || login.replace(/\[bot\]$/, "") === "chatgpt-codex-connector";
+}
+
+function holdReason(severity: string): string {
+  if (severity === "P0") return "Bugbot High";
+  if (severity === "P1") return "Bugbot Medium";
+  return "Bugbot Low";
 }
 
 export interface CcrThread {
@@ -110,9 +142,9 @@ export function isClaudeRefreshPr(pr: OpenPr): boolean {
 
 /**
  * Whether an open Claude post PR is held, why, and what to fix. Mirrors
- * autoblog-merge-pending: an unresolved Codex P0 holds even when outdated, an
- * unresolved P1 when current; `autoblog-review-failed` and
- * `autoblog-link-repair-needed` hold too. Current P2s ride along as findings.
+ * autoblog-merge-pending: an unresolved Bugbot High holds even when outdated, an
+ * unresolved Medium when current; `autoblog-review-failed` and
+ * `autoblog-link-repair-needed` hold too. Current Low findings ride along.
  */
 export function classifyPr(
   pr: OpenPr,
@@ -132,14 +164,14 @@ export function classifyPr(
   const reasons: string[] = [];
   for (const t of threads) {
     const first = byId.get(t.comment_ids[0]);
-    if (t.resolved || !first || first.login !== CODEX) continue;
-    const severity = codexSeverity(first.body);
+    if (t.resolved || !first || !isReviewerLogin(first.login)) continue;
+    const severity = reviewSeverity(first.body);
     if (!severity) continue;
     const blocking = severity === "P0" || (severity === "P1" && !t.outdated && holdOnP1);
-    if (blocking) reasons.push(`Codex ${severity}`);
+    if (blocking) reasons.push(holdReason(severity));
     if (blocking || !t.outdated) {
       findings.push({
-        kind: "codex", severity, text: codexTitle(first.body), blocking,
+        kind: "bugbot", severity, text: reviewTitle(first.body), blocking,
         commentId: t.comment_ids[0], path: t.path, line: t.line ?? undefined,
       });
     }
@@ -288,10 +320,17 @@ export interface CommitStatus {
  * every run counts, except a cancelled run that a later passing run of the
  * same check (same workflow and name) superseded. A failure stays a failure
  * even after a passing rerun, an unfinished run (a queued rerun included) is
- * pending, skipped and neutral pass, and Codex Heal helpers are ignored.
+ * pending, skipped and neutral pass. Bugbot Heal helpers and the Cursor Bugbot
+ * review check are ignored: a findings check is `neutral`, which is not a CI
+ * failure, and merge-pending holds on the threads themselves.
  */
 export function ciSummary(runs: CheckRun[], statuses: CommitStatus[]): { pending: string[]; failing: string[] } {
-  const live = runs.filter((r) => !r.name.startsWith("Heal PR ") && r.workflow !== "Autoblog Codex Heal");
+  const live = runs.filter((r) =>
+    !r.name.startsWith("Heal PR ")
+    && r.workflow !== "Autoblog Codex Heal"
+    && r.workflow !== "Autoblog Bugbot Heal"
+    && r.name !== BUGBOT_CHECK
+    && r.name !== "Cursor Bugbot Autofix");
   const passed = (r: CheckRun) => r.status === "completed" && r.conclusion === "success";
   const sameCheck = (a: CheckRun, b: CheckRun) => a.name === b.name && (a.workflow ?? "") === (b.workflow ?? "");
   // merge-pending's `startedAt // completedAt`: a run cancelled while queued never started.
@@ -319,54 +358,47 @@ export function ciSummary(runs: CheckRun[], statuses: CommitStatus[]): { pending
   return { pending, failing };
 }
 
-type Reaction = { user?: { login?: string } | null; content?: string; created_at?: string };
-
 /**
- * Whether Codex has looked at this exact head. Only signals bound to it count
- * (merge-pending checks the same):
- * - a review with `commit_id === head`;
- * - a 👍 on an `@codex review` request that names this head (`headRequestComments`
- *   picks those; Codex reacts instead of reviewing when it has nothing to say);
- * - a 👍 on the PR itself after the approval, but only when `soleHead`: the PR
- *   never had another head, so the reaction cannot be about an older one.
- * A usage-limit reply after the approval means it will not review at all.
+ * Whether Bugbot has finished on this exact head. The `Cursor Bugbot` check is
+ * commit-bound: `success` is a clean pass, `neutral`/`failure` mean it finished
+ * with findings (or an error). An unfinished or missing check is still pending.
  */
-export function codexOnHead(
-  head: string,
-  approvedAt: string | undefined,
-  reviews: Array<{ user?: { login?: string } | null; commit_id?: string; state?: string }>,
-  plusOnes: { request: Reaction[]; pr: Reaction[]; soleHead: boolean },
-  comments: Array<{ user?: { login?: string } | null; body?: string; created_at?: string }>,
-): "reviewed" | "limited" | "pending" {
-  const isCodex = (u?: { login?: string } | null) => (u?.login ?? "").replace(/\[bot\]$/, "") === CODEX;
-  const after = (t?: string) => Boolean(approvedAt && t && t >= approvedAt);
-  const thumbsUp = (r: Reaction) => isCodex(r.user) && r.content === "+1";
-  if (reviews.some((r) => isCodex(r.user) && r.commit_id === head)) return "reviewed";
-  if (plusOnes.request.some(thumbsUp)) return "reviewed";
-  if (plusOnes.soleHead && plusOnes.pr.some((r) => thumbsUp(r) && after(r.created_at))) return "reviewed";
-  // Codex also answers a clean re-review with a comment naming the commit
-  // ("Reviewed commit: `ceb0a22b12`") instead of a 👍 (pulse-website#426,
-  // 2026-10-03). It counts when the commit it names is this head.
-  if (comments.some((c) => {
-    const sha = isCodex(c.user) ? /Reviewed commit:[*\s]*`([0-9a-f]{7,40})`/i.exec(c.body ?? "")?.[1]?.toLowerCase() : undefined;
-    return Boolean(sha && head.toLowerCase().startsWith(sha));
-  })) return "reviewed";
-  if (comments.some((c) => isCodex(c.user) && /usage limits/i.test(c.body ?? "") && after(c.created_at))) return "limited";
+export function bugbotOnHead(runs: CheckRun[]): "reviewed" | "pending" {
+  const matches = runs.filter((r) => r.name === BUGBOT_CHECK);
+  if (matches.length === 0) return "pending";
+  const latest = [...matches].sort((a, b) =>
+    (a.started_at || a.completed_at || "").localeCompare(b.started_at || b.completed_at || ""),
+  )[matches.length - 1];
+  if (latest.status !== "completed") return "pending";
+  const conclusion = latest.conclusion;
+  if (conclusion === "success" || conclusion === "neutral" || conclusion === "failure") return "reviewed";
   return "pending";
 }
 
-/** `@codex review` requests bound to `head` by the SHA marker finalize and codex-heal add. */
+/** @deprecated Use bugbotOnHead. Reactions and Codex review objects are no longer the signal. */
+export function codexOnHead(
+  _head: string,
+  _approvedAt: string | undefined,
+  _reviews: Array<{ user?: { login?: string } | null; commit_id?: string; state?: string }>,
+  _plusOnes: { request: unknown[]; pr: unknown[]; soleHead: boolean },
+  _comments: Array<{ user?: { login?: string } | null; body?: string; created_at?: string }>,
+  runs: CheckRun[] = [],
+): "reviewed" | "limited" | "pending" {
+  return bugbotOnHead(runs);
+}
+
+/** SHA markers left on old `@codex review` / `bugbot run` request comments. */
 export function headRequestComments<T extends { body?: string }>(comments: T[], head: string): T[] {
   return comments.filter((c) => (c.body ?? "").includes(`autoblog-codex-heal-head: ${head}`));
 }
 
 export type PublishVerdict =
   | "ready" // every gate passed: merge-pending can merge it now
-  | "delayed" // gates passed but Codex is out of quota: merge-pending waits out its delay
+  | "delayed" // unused for Bugbot; kept so older callers still type-check
   | "held" // a blocking finding: revise it (step 0b)
   | "blocked" // held, but a human must act (paused, human-approved, revision cap)
   | "broken" // CI failed on the finalized head
-  | "wait"; // finalize, the review, CI or Codex is still running
+  | "wait"; // finalize, the review, CI or Bugbot is still running
 
 export interface PublishState {
   finalized: boolean;
@@ -375,7 +407,9 @@ export interface PublishState {
   approvedMinutes?: number;
   pendingLabel: boolean;
   ci: { pending: string[]; failing: string[] };
-  codex: "reviewed" | "limited" | "pending";
+  review?: "reviewed" | "pending";
+  /** @deprecated Use review. */
+  codex?: "reviewed" | "limited" | "pending";
   held?: HeldPr;
   /** `autoblog-hold`: a human paused it; merge-pending skips it whatever else holds. */
   paused?: boolean;
@@ -383,8 +417,8 @@ export interface PublishState {
 
 /**
  * `delayMinutes` is merge-pending's AUTOBLOG_MERGE_DELAY: once it has passed,
- * merge-pending merges without a Codex review, so a Codex that never answers
- * does not hold a post forever.
+ * merge-pending merges without a Bugbot review, so a Bugbot that never answers
+ * does not hold a post forever. Findings still hold via `held`.
  */
 export function publishVerdict(s: PublishState, delayMinutes = 60): PublishVerdict {
   if (s.paused) return "blocked";
@@ -392,6 +426,7 @@ export function publishVerdict(s: PublishState, delayMinutes = 60): PublishVerdi
   if (!s.finalized) return "wait";
   if (s.ci.failing.length) return "broken";
   if (!s.approvedOnHead || !s.pendingLabel || s.ci.pending.length) return "wait";
-  if (s.codex === "reviewed" || (s.approvedMinutes ?? 0) >= delayMinutes) return "ready";
-  return s.codex === "limited" ? "delayed" : "wait";
+  const reviewed = (s.review ?? s.codex) === "reviewed";
+  if (reviewed || (s.approvedMinutes ?? 0) >= delayMinutes) return "ready";
+  return "wait";
 }

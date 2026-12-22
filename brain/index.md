@@ -3,7 +3,7 @@ type: "index"
 title: "Wiki Vault Index"
 description: "Directory of all documented modules, concepts, and logs in the vault."
 tags: ["index"]
-timestamp: "2026-09-06"
+timestamp: "2026-12-22"
 sources: []
 ---
 # Developer Knowledge Index
@@ -50,7 +50,7 @@ sources: []
 *   [[concepts/autofix-loop|Auto-Fix Loop (Review Failure Recovery)]]
 *   [[concepts/ci-heal|Red-CI Self-Heal]]
 *   [[concepts/claude-writer|Claude Writer (Scheduled Session)]]
-*   [[concepts/codex-heal|Codex P0/P1 Self-Heal]]
+*   [[concepts/codex-heal|Bugbot High/Medium Self-Heal]]
 *   [[concepts/delivery-guarantee|Delivery Guarantee (Consumer Workflow Set + Watchdog)]]
 *   [[concepts/demand-signal|Search-Demand Signal]]
 *   [[concepts/quality-gates|Quality Gates & AI Review Rubric]]

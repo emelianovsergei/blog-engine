@@ -20,12 +20,12 @@ delivery — see [[concepts/delivery-guarantee]] for the check that is.
 
 ## Known instances
 
-**Codex P1 hold + green merge job → in-flight lock drops the next post.**
-`autoblog-merge-pending.yml` skip-logs unresolved Codex P1 and exits 0.
-Generate then skips (`open autoblog PR #N (in-flight lock)`). Watchdog
-`STRANDED_PR_DAYS=21` does not fire. Pulse #381 and Promax #299 sat in
+**Bugbot Medium hold + green merge job → in-flight lock drops the next post.**
+`autoblog-merge-pending.yml` skip-logs unresolved Bugbot Medium (legacy: Codex
+P1) and exits 0. Generate then skips (`open autoblog PR #N (in-flight lock)`).
+Watchdog `STRANDED_PR_DAYS=21` does not fire. Pulse #381 and Promax #299 sat in
 that state. Fixed by [[concepts/codex-heal]] plus a watchdog hold at
-merge-delay+3h and an always-on P0 hold.
+merge-delay+3h and an always-on High hold.
 
 **Exact hour equality + delayed Actions tick → green skip, missed day.**
 `generate-blog-post.yml` for `AUTOBLOG_INTERVAL>=1d` required
@@ -49,14 +49,13 @@ Actions tab was solid green. Fixed in `examples/autoblog-merge-pending.yml`
 (#20), which now declares `checks: read` **and** `actions: read`.
 
 **Predicate only satisfiable on rejection.**
-`scripts/watch-merge.sh` originally detected Codex approval by matching the SHA
-in Codex's review body against the PR head. But Codex posts a review body only
-when it *has* suggestions; a clean pass posts nothing and instead swaps its
-reaction from 👀 to 👍. The watcher could therefore fire only on rejection — on
-approval it spun to its timeout and reported the PR as still waiting, while the
-PR sat approved and green. Fixed in #22: read `commit_id` off the review object
-rather than scraping the rendered prose, and treat the reaction as the clean-pass
-signal — under the binding rules below.
+`scripts/watch-merge.sh` originally detected the previous reviewer's approval
+by matching the SHA in the review body against the PR head. That reviewer
+posted a review body only when it *had* suggestions; a clean pass posted
+nothing and swapped its reaction from 👀 to 👍. The watcher could therefore
+fire only on rejection. Bugbot's `Cursor Bugbot` check is commit-bound:
+`success` is a clean pass, `neutral`/`failure` means findings. The watcher
+now reads that check on the current head.
 
 **Unknown collapsed into definite.**
 A failed review-comments fetch defaulted to zero findings, so a transient API
@@ -65,32 +64,13 @@ one level down, inside the tool written to catch it. Every unreadable state now
 retries the poll instead of feeding a default into the decision (#22).
 
 **Stale signal read as current — and the proxies that cannot fix it.**
-An approval older than the current head is a verdict on superseded code, so a 👍
-has to be bound to the SHA it judged. A reaction carries no SHA, so binding one
-means inferring "when did this SHA become head" — and every available proxy
-leaks: the committer date predates the push whenever a reset or fast-forward
-makes an older commit the head; check-run starts are absent right after a reset
-and a delayed matrix job or a manual re-run on an unchanged SHA shoves the
-cutoff *past* a valid 👍, rejecting a correct approval forever; force-push events
-miss ordinary synchronize pushes. Patching one proxy moved the hole to another,
-and the reports were in direct tension — tracking more activations worsens false
-rejection, loosening worsens false acceptance.
-
-So `scripts/watch-merge.sh` stopped inferring activation and **witnesses** it:
-each poll records the head it sees, the approval window restarts when the head
-changes, and a 👍 counts only if it arrived after this process saw the current
-head in place — SHA-bound by construction rather than by inference. This does
-not eliminate GitHub timestamps, it removes them from the *head-activation*
-question: the reaction's own `created_at` is still read and compared against the
-locally recorded observation time, so the comparison crosses two clocks (with a
-`>=` on second precision, because a verdict landing in the same second as the
-observation would otherwise be rejected forever). What it no longer does is ask
-GitHub when a SHA became head. Two costs, both chosen so the script declines rather
-than guesses — a 👍 predating the watcher is not trusted
-(`WATCH_MERGE_TRUST_EXISTING=1` to override), and bare-reaction approval is
-disabled for the rest of a run once the verdict can no longer be attributed
-(head moved, or a review was already in flight at start), leaving only a
-commit-bound review object. Neither applies in normal use: push, then watch.
+An approval older than the current head is a verdict on superseded code. The
+previous reviewer signalled a clean pass with a 👍, which carries no SHA, so
+binding one meant inferring when a SHA became head — and every available proxy
+leaked. `scripts/watch-merge.sh` now reads the `Cursor Bugbot` check on the
+current head SHA. That check is commit-bound, so a clean `success` cannot be
+attributed to an older head. A `neutral` or `failure` conclusion, or an
+unresolved `cursor[bot]` thread, holds the merge.
 
 **Success reported for work never committed.**
 `/autoblog rewrite` posted its change-notes comment gated on
